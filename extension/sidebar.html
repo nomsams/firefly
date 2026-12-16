@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Browser Desk</title>
+  <link rel="stylesheet" href="sidebar.css">
+</head>
+<body>
+  <header class="masthead">
+    <h1>Browser Desk</h1>
+    <span id="mode" class="mode">Local</span>
+  </header>
+  <nav aria-label="Browser Desk sections">
+    <button type="button" data-view="browser" aria-pressed="true">Browser</button>
+    <button type="button" data-view="network" aria-pressed="false">Network</button>
+    <button type="button" data-view="connection" aria-pressed="false">Connection</button>
+  </nav>
+  <p id="status" role="status" hidden></p>
+
+  <main>
+    <section id="browser-view" aria-label="Browser controls">
+      <div id="grant-card" class="card">
+        <p>Allow website access to read pages, click, scroll, and take screenshots.</p>
+        <button id="grant" class="primary" type="button">Allow website access</button>
+      </div>
+      <div class="section-title">
+        <h2>Tabs</h2>
+        <button id="refresh-tabs" type="button">Refresh</button>
+      </div>
+      <form id="new-tab" class="row">
+        <input id="address" aria-label="New tab address" placeholder="https://example.com" maxlength="4096">
+        <button type="submit" class="primary">New tab</button>
+      </form>
+      <ul id="tabs" class="tabs"></ul>
+
+      <div class="section-title target">
+        <h2>Active page</h2>
+        <span id="target"></span>
+        <button id="reload" type="button">Reload</button>
+      </div>
+      <div class="grid">
+        <button id="inspect" type="button">Inspect page</button>
+        <button id="screenshot" type="button">Screenshot</button>
+        <button data-scroll="up" type="button">Scroll up</button>
+        <button data-scroll="down" type="button">Scroll down</button>
+        <button data-scroll="top" type="button">Top</button>
+        <button data-scroll="bottom" type="button">Bottom</button>
+      </div>
+      <div id="snapshot" class="result" hidden>
+        <h3>Visible controls</h3>
+        <ul id="controls" class="controls"></ul>
+        <details>
+          <summary>Page text</summary>
+          <pre id="page-text"></pre>
+        </details>
+      </div>
+      <figure id="capture" class="result" hidden>
+        <img id="image" alt="Screenshot of the selected webpage">
+        <figcaption><a id="download" download="browser-desk.jpg">Save screenshot</a></figcaption>
+      </figure>
+    </section>
+
+    <section id="network-view" aria-label="HTTP activity" hidden>
+      <h2>HTTP activity</h2>
+      <p>Record the active tab’s next requests. Expand a request to see selected headers and available text payloads.</p>
+      <div class="row">
+        <button id="network-start" class="primary" type="button">Start recording</button>
+        <button id="network-stop" type="button">Stop</button>
+        <button id="network-reload" type="button">Reload tab</button>
+      </div>
+      <p id="network-state" class="note">Recording is off.</p>
+      <div id="requests" class="requests"></div>
+    </section>
+
+    <section id="connection-view" aria-label="Connection settings" hidden>
+      <div id="connected" class="card live" hidden>
+        <h2 id="connected-title"></h2>
+        <p id="connected-description"></p>
+        <label id="code-label" hidden>Pairing code
+          <input id="code" readonly autocomplete="off" spellcheck="false">
+        </label>
+        <button id="disconnect" type="button">End session</button>
+      </div>
+      <div id="pairing">
+        <div class="card">
+          <h2>Local browser</h2>
+          <p>Control Firefox in this window directly.</p>
+        </div>
+        <div class="card">
+          <h2>Connect to another Firefox</h2>
+          <form id="join">
+            <label>Relay address
+              <input id="join-url" inputmode="url" required autocomplete="off" spellcheck="false">
+            </label>
+            <label>Pairing code
+              <input id="join-key" type="password" maxlength="64" required autocomplete="off" spellcheck="false">
+            </label>
+            <button type="submit" class="primary">Connect</button>
+          </form>
+        </div>
+        <div class="card">
+          <h2>Share this Firefox window</h2>
+          <p>The person you pair with can view and control web tabs in this window. Keep this sidebar open while sharing.</p>
+          <form id="share">
+            <label>Relay address
+              <input id="host-url" inputmode="url" required autocomplete="off" spellcheck="false">
+            </label>
+            <label>Relay owner key
+              <input id="host-key" type="password" maxlength="64" required autocomplete="off" spellcheck="false">
+            </label>
+            <label class="check">
+              <input id="share-network" type="checkbox">
+              Allow the controller to record HTTP traffic and view payloads
+            </label>
+            <button type="submit" class="primary">Start sharing</button>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="sidebar.mjs"></script>
+</body>
+</html>

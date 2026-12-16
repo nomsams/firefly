@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Browser Desk",
+  "version": "0.1.1",
+  "description": "Inspect and control a local or explicitly paired Firefox window.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "browser-desk@local-first.tools",
+      "strict_min_version": "146.0",
+      "data_collection_permissions": {
+        "required": ["none"],
+        "optional": [
+          "browsingActivity", "websiteContent", "websiteActivity", "searchTerms",
+          "personallyIdentifyingInfo", "personalCommunications", "authenticationInfo",
+          "financialAndPaymentInfo", "healthInfo", "locationInfo"
+        ]
+      }
+    }
+  },
+  "incognito": "not_allowed",
+  "permissions": ["tabs", "scripting", "webRequest", "webRequestBlocking", "webRequestFilterResponse"],
+  "optional_host_permissions": ["<all_urls>"],
+  "background": { "scripts": ["background.js"] },
+  "action": { "default_title": "Open Browser Desk" },
+  "sidebar_action": {
+    "default_title": "Browser Desk",
+    "default_panel": "sidebar.html",
+    "open_at_install": false
+  }
+}
