@@ -73,6 +73,16 @@ export class BrowserControl {
         signal?.throwIfAborted();
         await browser.tabs.reload(tabId);
         return { message: "Reloading the tab." };
+      case "tabs.back":
+      case "tabs.forward":
+        await this.#tab(tabId, true);
+        signal?.throwIfAborted();
+        try {
+          await (action === "tabs.back" ? browser.tabs.goBack(tabId) : browser.tabs.goForward(tabId));
+        } catch {
+          throw new Error(`Firefox has no page to go ${action === "tabs.back" ? "back" : "forward"} to in this tab.`);
+        }
+        return { message: action === "tabs.back" ? "Went back." : "Went forward." };
       case "network.read":
         return this.network.read();
       case "network.stop":
@@ -92,7 +102,7 @@ export class BrowserControl {
       default: {
         const tab = await this.#tab(tabId, true);
         try {
-          await browser.scripting.executeScript({ target: { tabId }, files: ["page.js"] });
+          await browser.scripting.executeScript({ target: { tabId }, files: ["keys.js", "page.js"] });
         } catch {
           throw new Error("Firefox could not access this page. Check website access and Firefox's restricted sites.");
         }
@@ -103,7 +113,7 @@ export class BrowserControl {
           ...command, channel: "browser-desk-page", expectedUrl: tab.url
         }, { frameId: 0 });
         if (!result || result.error) throw new Error(result?.error || "The page changed. Try again.");
-        if (action === "page.inspect") {
+        if (action === "page.inspect" || action === "page.wait") {
           const after = await this.#tab(tabId, true);
           if (after.url !== tab.url) throw new Error("The tab navigated. Inspect the page and try again.");
         }
