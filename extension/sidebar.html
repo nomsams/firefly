@@ -80,6 +80,7 @@
         <label id="code-label" hidden>Pairing code
           <input id="code" readonly autocomplete="off" spellcheck="false">
         </label>
+        <button id="copy-invite" type="button" hidden>Copy connection details and code for the agent</button>
         <div id="share-tools" hidden>
           <div id="approvals" hidden>
             <h3>Waiting for your approval</h3>
@@ -106,8 +107,15 @@
         <div class="card">
           <h2>Connect to another Firefox</h2>
           <form id="join">
-            <label>Relay address
-              <input id="join-url" inputmode="url" required autocomplete="off" spellcheck="false">
+            <label>Connection
+              <select id="join-method">
+                <option value="p2p">Direct, peer to peer (default)</option>
+                <option value="p2p-relay">Direct, introduced through my relay</option>
+                <option value="relay">Everything through my relay</option>
+              </select>
+            </label>
+            <label id="join-url-label" hidden>Relay address (Cloudflare Worker, Tailscale address or your own server)
+              <input id="join-url" inputmode="url" autocomplete="off" spellcheck="false">
             </label>
             <label>Pairing code
               <input id="join-key" type="password" maxlength="64" required autocomplete="off" spellcheck="false">
@@ -119,8 +127,15 @@
           <h2>Share this Firefox window</h2>
           <p>The person you pair with can view and control web tabs in this window. Everything between you is end-to-end encrypted with the pairing code, so the relay only sees ciphertext. Keep this sidebar open while sharing.</p>
           <form id="share">
-            <label>Relay address
-              <input id="host-url" inputmode="url" required autocomplete="off" spellcheck="false">
+            <label>Connection
+              <select id="host-method">
+                <option value="p2p">Direct, peer to peer (default)</option>
+                <option value="p2p-relay">Direct, introduced through my relay</option>
+                <option value="relay">Everything through my relay</option>
+              </select>
+            </label>
+            <label id="host-url-label" hidden>Relay address (Cloudflare Worker, Tailscale address or your own server)
+              <input id="host-url" inputmode="url" autocomplete="off" spellcheck="false">
             </label>
             <fieldset class="windows">
               <legend>Windows to share</legend>

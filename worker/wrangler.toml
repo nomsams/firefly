@@ -1,0 +1,12 @@
+# Deploy with:  npx wrangler deploy      (from this folder; log in to a free Cloudflare account when asked)
+name = "browser-desk-relay"
+main = "relay-worker.mjs"
+compatibility_date = "2025-01-01"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]

@@ -55,7 +55,7 @@ test("the agent keeps each site in the browser its rules name", { timeout: 30000
   const data = (result) => JSON.parse(result.content[0].text);
 
   // Only "regular" is connected so far.
-  assert.equal((await call("firefox_connect", { session: "regular", code: hosts.regular.code, relay })).isError, undefined);
+  assert.equal((await call("firefox_connect", { session: "regular", code: hosts.regular.code, method: "relay", relay })).isError, undefined);
   const listed = data(await call("firefox_sessions"));
   assert.deepEqual(listed.sessions, ["regular"]);
   assert.deepEqual(listed.notConnected, ["nightly"]);
@@ -70,7 +70,7 @@ test("the agent keeps each site in the browser its rules name", { timeout: 30000
   assert.equal(route.connected, false);
   assert.equal(route.accounts[0].account, "octocat");
 
-  assert.equal((await call("firefox_connect", { session: "nightly", code: hosts.nightly.code, relay })).isError, undefined);
+  assert.equal((await call("firefox_connect", { session: "nightly", code: hosts.nightly.code, method: "relay", relay })).isError, undefined);
   const wrong = await call("firefox_act", { session: "regular", action: "tabs.navigate", tabId: 1, url: "https://github.com/" });
   assert.equal(wrong.isError, true);
   assert.match(wrong.content[0].text, /Use the "nightly" session/);

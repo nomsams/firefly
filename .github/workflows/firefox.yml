@@ -24,6 +24,7 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
+      - run: npm install --no-audit --no-fund
       - run: npm test
       - run: npx --yes web-ext@10.8.0 lint --self-hosted --source-dir extension
       - name: Build and verify Firefox packages
@@ -35,18 +36,18 @@ jobs:
           git rev-parse HEAD > build/BUILD-COMMIT
           node -e "if (require('./package.json').version !== require('./extension/manifest.json').version) process.exit(1)"
           npx --yes web-ext@10.8.0 build --source-dir extension --artifacts-dir build --filename browser-desk-unsigned.zip
-          zip -q -X build/browser-desk-relay.zip relay.mjs agent.mjs routing.mjs browser-desk.config.example.json extension/protocol.mjs extension/remote.mjs extension/secure.mjs README.md
+          zip -q -X build/browser-desk-relay.zip relay.mjs agent.mjs routing.mjs browser-desk.config.example.json extension/protocol.mjs extension/remote.mjs extension/secure.mjs extension/p2p.mjs package.json README.md
 
           check="$(mktemp -d)"
           mkdir -p "$check/source" "$check/extension" "$check/relay"
-          git archive HEAD extension README.md relay.mjs agent.mjs routing.mjs browser-desk.config.example.json | tar -xf - -C "$check/source"
+          git archive HEAD extension README.md package.json relay.mjs agent.mjs routing.mjs browser-desk.config.example.json | tar -xf - -C "$check/source"
           unzip -q build/browser-desk-unsigned.zip -d "$check/extension"
           unzip -q build/browser-desk-relay.zip -d "$check/relay"
           diff -qr "$check/source/extension" "$check/extension"
-          for file in relay.mjs agent.mjs routing.mjs browser-desk.config.example.json README.md extension/protocol.mjs extension/remote.mjs extension/secure.mjs; do
+          for file in relay.mjs agent.mjs routing.mjs browser-desk.config.example.json README.md package.json extension/protocol.mjs extension/remote.mjs extension/secure.mjs extension/p2p.mjs; do
             cmp "$check/source/$file" "$check/relay/$file"
           done
-          test "$(find "$check/relay" -type f | wc -l)" -eq 8
+          test "$(find "$check/relay" -type f | wc -l)" -eq 10
           sha256sum --check build/SOURCE-SHA256SUMS
           cd build
           sha256sum browser-desk-unsigned.zip browser-desk-relay.zip > SHA256SUMS
@@ -120,7 +121,7 @@ jobs:
           unzip -q release/browser-desk.xpi -d "$check/signed"
           git archive HEAD extension | tar -xf - -C "$check/source"
           node scripts/compare-package.mjs "$check/source/extension" "$check/signed"
-          zip -q -X release/browser-desk-relay.zip relay.mjs agent.mjs routing.mjs browser-desk.config.example.json extension/protocol.mjs extension/remote.mjs extension/secure.mjs README.md
+          zip -q -X release/browser-desk-relay.zip relay.mjs agent.mjs routing.mjs browser-desk.config.example.json extension/protocol.mjs extension/remote.mjs extension/secure.mjs extension/p2p.mjs package.json README.md
           cd release
           sha256sum browser-desk.xpi browser-desk-relay.zip > SHA256SUMS
           sha256sum --check SHA256SUMS

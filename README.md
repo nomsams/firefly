@@ -38,18 +38,32 @@ In **Network**, select **Start recording**, then choose **Reload tab** or trigge
 
 ## Remote browser
 
-The **host** is the computer whose Firefox window you want to operate. The **controller** is the computer you use to operate it. They talk through a **relay**, a small program that only passes messages along. Everything the two sides say is encrypted end to end with the one-time pairing code, so the relay and the network between you see only ciphertext. You do not need an SSH tunnel or a trusted connection.
+The **host** is the computer whose Firefox window you want to operate. The **controller** is the computer you use to operate it (usually the agent). Everything the two sides say is encrypted end to end with the one-time pairing code, so whatever carries it sees only ciphertext. You do not need an SSH tunnel, a VPN or a trusted network. Choose how the two sides connect under **Connection** (the agent takes the same choice as `method`):
 
-1. Choose where the relay runs. It can be on the host, the controller, or any server both can reach. With Node.js 22 or later, unpack `browser-desk-relay.zip` (or use this checkout) there and run `node relay.mjs`. It listens on `http://127.0.0.1:8765` by default. To make it reachable from other computers, set the address it listens on, for example `BROWSER_DESK_HOST=0.0.0.0` (and `BROWSER_DESK_PORT`), and put it behind HTTPS if you can.
+| Connection | What it is | You need |
+|---|---|---|
+| **Direct, peer to peer** (default, `method: "p2p"`) | A WebRTC data channel straight between the two computers. A public, free ntfy topic only introduces them: it carries an offer and an answer that are sealed with the pairing code first. | Nothing to run or deploy. The agent needs one extra package (`npm install`, see below). |
+| **Direct, introduced through my relay** (`method: "p2p"` with `relay`) | The same direct channel, but the introduction goes through your own relay instead of ntfy. | A relay address (below). |
+| **Everything through my relay** (`method: "relay"`) | All traffic passes through a relay. Use this when the two networks block direct connections (some corporate networks and mobile carriers do). | A relay: a free Cloudflare Worker, a Tailscale address, or `node relay.mjs` somewhere both can reach. |
 
-   ```powershell
-   $env:BROWSER_DESK_HOST = "0.0.0.0"; node relay.mjs
-   ```
+Both sides must pick the same method. The sidebar's **Copy connection details and code for the agent** button copies the method, the relay address (if any) and the pairing code in one go, ready to paste to the agent.
 
-   For two Firefox windows on one computer, the default is enough.
-2. On the host, open **Connection → Share this Firefox window**, enter the relay's address, and select **Start sharing**. Approve Firefox's permissions. Tick the Firefox windows to share (this window is ticked by default; private windows are never listed). Enable HTTP traffic sharing only if the controller needs it. Firefox shows a one-time pairing code.
-3. Give the pairing code to the controller by a channel you trust, such as a message to yourself. On the controller, open **Connection → Connect to another Firefox**, enter the same relay address and the code, and select **Connect**. The **Browser** and **Network** sections now target the shared window.
+1. On the host, open **Connection → Share this Firefox window**, keep **Direct, peer to peer**, choose the windows to share (this window is ticked by default; private windows are never listed), and select **Start sharing**. Approve Firefox's permissions. Firefox shows a one-time pairing code.
+2. Give the pairing code to the controller by a channel you trust, such as a message to yourself. For an agent, call `firefox_connect` with the session name and the code. In the sidebar of another Firefox, open **Connection → Connect to another Firefox**, keep the same method, enter the code and select **Connect**.
+3. A direct connection is normally up within a few seconds. If it cannot be made (both sides behind strict NATs), both sides get the message "A direct connection could not be made": switch both to a relay method.
 4. To stop sharing, select **End session** or close either sidebar. A session also ends when either side stops responding for 20 seconds, and a code that is not used within 10 minutes expires.
+
+**The extra package.** Node does not include WebRTC, so the agent loads `node-datachannel` (prebuilt binaries for Windows, macOS and Linux) for direct connections. Run `npm install` once in the Browser Desk folder; if it is missing the agent says so and you can still use `method: "relay"`. Set `BROWSER_DESK_STUN` (comma-separated `stun:host:port` entries) to use your own STUN servers instead of Google's and Cloudflare's public ones.
+
+### Running a relay yourself
+
+With Node.js 22 or later, unpack `browser-desk-relay.zip` (or use this checkout) where both computers can reach it and run `node relay.mjs`. It listens on `http://127.0.0.1:8765` by default. To make it reachable from other computers, set the address it listens on, for example `BROWSER_DESK_HOST=0.0.0.0` (and `BROWSER_DESK_PORT`), and put it behind HTTPS if you can.
+
+```powershell
+$env:BROWSER_DESK_HOST = "0.0.0.0"; node relay.mjs
+```
+
+For two Firefox windows on one computer, the default is enough. With **Tailscale**, run the relay on one machine and use its Tailscale address (for example `http://100.64.0.1:8765`) as the relay address on both sides.
 
 ### How the connection is protected
 
@@ -57,10 +71,27 @@ The **host** is the computer whose Firefox window you want to operate. The **con
 - Each session runs an authenticated ECDH (P-256) handshake, so every session has fresh keys. A leaked code cannot decrypt a recorded session, and someone without the code cannot join, read, change or replay anything.
 - Messages use AES-256-GCM with a counter, so tampering, duplicates and reordering are rejected, and a dropped message ends the session instead of being skipped.
 - The code works for one controller. After the first one is confirmed, further attempts are ignored.
+- With a **direct** connection the two computers learn each other's public IP address (that is how a direct path is found), and the STUN servers see that a connection is being set up. The introduction service sees a topic name derived from the code, when offers and answers are posted and from which IP address, but cannot read or alter them. If you do not want the other side to see your IP address, use a relay method, where each side only talks to the relay.
 - The relay can still see that a session exists, when it is active, roughly how large messages are, and the IP addresses that connect. It can stop a session by dropping traffic, and anyone who can reach it can fill its small mailbox limits. Run it behind a firewall or on a private network when that matters.
 - Anyone who has the pairing code while the session is open can control the shared window, so treat it like a password.
 
 A controller can see and interact with HTTP(S) tabs in the shared window during the session. Use a separate Firefox window with tabs you intend to share. Screenshots, page text, and HTTP payloads can contain private information. The relay keeps messages in memory only until they are delivered. Browser Desk uses no telemetry; local mode uses no relay.
+
+### A free relay on Cloudflare (no server, no VPN)
+
+The two machines never connect to each other: each one only makes outbound HTTPS requests to the relay, and everything it carries is end-to-end encrypted with the pairing code. So the relay can live on a service you do not control. `worker/` is the same relay as `relay.mjs` for a Cloudflare Worker with a Durable Object, which runs on Cloudflare's free plan:
+
+```powershell
+cd worker
+npx wrangler deploy
+```
+
+Log in to a free Cloudflare account when asked. Wrangler prints an address such as `https://browser-desk-relay.<you>.workers.dev`; opening it in a browser shows a one-line description. Then:
+
+1. On the remote computer, install the add-on, open **Connection**, choose **Everything through my relay** (or **Direct, introduced through my relay**), paste that address, choose the windows and select **Share**. Firefox asks once for permission to reach that address. The sidebar remembers the choice, and **Copy connection details and code for the agent** copies the method, address and code for you.
+2. Give them to the agent (`firefox_connect` with `method`, `relay` and `code`). The code works once.
+
+Nothing on the remote computer is installed besides the add-on, no ports are opened, and the relay only ever stores small encrypted mailboxes for a few minutes. Cloudflare's free limits can change; a long-polling relay stays well inside them for one or two sessions, but check the Workers and Durable Objects limits if you share many browsers at once. The Worker has no cap on the number of sessions of its own, so keep the address to yourself. `npm test` runs the real encrypted client against it.
 
 ## Give an agent a Firefox task
 
@@ -73,8 +104,8 @@ Browser Desk includes a local Model Context Protocol (MCP) server for Codex CLI 
    claude mcp add --scope user --transport stdio browser-desk -- node "C:/path/to/firefly/agent.mjs"
    ```
 
-2. Sign in to the website directly in the Firefox window you intend to share. Start `node relay.mjs` somewhere both computers can reach and open **Browser Desk → Connection → Share this Firefox window** with that relay's address. Password and verification-code fields are handled in Firefox.
-3. Give the agent the **one-time pairing code** and a name for that browser, such as `local` or `staging`. Ask it to use `firefox_connect`. Pass the relay address the host used in `relay` (the default is `http://127.0.0.1:8765`). Several hosts can share one relay; each has its own code.
+2. Sign in to the website directly in the Firefox window you intend to share, then open **Browser Desk → Connection → Share this Firefox window**. Direct peer to peer needs no relay; run `npm install` in the Browser Desk folder once for it. Password and verification-code fields are handled in Firefox.
+3. Give the agent the **one-time pairing code** and a name for that browser, such as `local` or `staging`. Ask it to use `firefox_connect`, passing the `method` and `relay` address the host used (direct peer to peer is the default and needs neither). Several hosts can share one relay; each has its own code.
 4. Describe the task and name the browser to use for each step. For example, “In `staging` Firefox, open the Supabase project named Staging. Create an `events` table with a UUID primary key named `id` and a text column named `event_type`. Verify the table in the dashboard. Then show me the result in `local` Firefox.”
 
 ### Several browsers and routing rules

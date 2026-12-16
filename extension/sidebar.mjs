@@ -1,6 +1,6 @@
 import { BrowserControl } from "./browser-control.mjs";
 import { RELAY_URL } from "./protocol.mjs";
-import { relayConfig, RemoteSession, ShareSession } from "./remote.mjs";
+import { connectionConfig, RemoteSession, ShareSession } from "./remote.mjs";
 
 const $ = (id) => document.getElementById(id);
 const nav = [...document.querySelectorAll("nav button")];
@@ -24,16 +24,70 @@ let recording = null;
 let lastNetwork = "";
 let refreshTimer;
 let shareControl;
+let shareInvite = "";
 let shareRenderTimer;
 const SITES_KEY = "browser-desk-allowed-sites";
 
-$("host-url").value = RELAY_URL;
+const RELAY_KEY = "browser-desk-relay";
+const METHOD_KEY = "browser-desk-method";
+let lastRelay = RELAY_URL;
+try {
+  lastRelay = localStorage.getItem(RELAY_KEY) || RELAY_URL;
+} catch {
+  // Without storage the default address is used each time.
+}
+$("host-url").value = lastRelay;
+$("join-url").value = lastRelay;
+let lastMethod = "p2p";
+try {
+  lastMethod = localStorage.getItem(METHOD_KEY) || "p2p";
+} catch {
+  // The default is a direct connection.
+}
+for (const prefix of ["host", "join"]) {
+  if (![...$(`${prefix}-method`).options].some((option) => option.value === lastMethod)) lastMethod = "p2p";
+  $(`${prefix}-method`).value = lastMethod;
+  $(`${prefix}-method`).addEventListener("change", () => showMethod(prefix));
+  showMethod(prefix);
+}
+
+// Direct connections need no address unless a relay does the introducing; a relay always needs one.
+function showMethod(prefix) {
+  const needsRelay = $(`${prefix}-method`).value !== "p2p";
+  $(`${prefix}-url-label`).hidden = !needsRelay;
+  $(`${prefix}-url`).required = needsRelay;
+}
+
+// What the form chose, in the words the agent uses.
+function chosenConnection(prefix) {
+  const choice = $(`${prefix}-method`).value;
+  const relay = $(`${prefix}-url`).value.trim();
+  if (choice === "p2p") return { method: "p2p" };
+  return { method: choice === "relay" ? "relay" : "p2p", relay };
+}
+
+function describeConnection(settings, config) {
+  if (settings.method === "relay") return `Connection method: relay
+Relay address: ${config.base}`;
+  return settings.relay
+    ? `Connection method: p2p (direct)
+Relay address (for introductions): ${config.base}`
+    : "Connection method: p2p (direct, the default)";
+}
 try {
   $("allowed-sites").value = localStorage.getItem(SITES_KEY) ?? "";
 } catch {
   // Storage can be unavailable; the field simply starts empty.
 }
-$("join-url").value = RELAY_URL;
+// The relay address is the one thing a remote user would otherwise have to retype.
+function rememberRelay(settings, base) {
+  try {
+    localStorage.setItem(METHOD_KEY, settings.method === "relay" ? "relay" : settings.relay ? "p2p-relay" : "p2p");
+    if (settings.relay) localStorage.setItem(RELAY_KEY, base);
+  } catch {
+    // Not remembering is harmless.
+  }
+}
 
 function node(tag, value) {
   const element = document.createElement(tag);
@@ -325,6 +379,8 @@ function endConnection(message) {
   renderShareTools();
   $("code").value = "";
   $("code-label").hidden = true;
+  $("copy-invite").hidden = true;
+  shareInvite = "";
   updateTabs([]);
   displayNetwork({ tabId: local.network.tabId ?? null, entries: [] });
   navigate("connection");
@@ -376,10 +432,12 @@ async function reload(tabId) {
 $("join").addEventListener("submit", (event) => {
   event.preventDefault();
   operation(async () => {
-    const config = relayConfig($("join-url").value, $("join-key").value);
+    const settings = chosenConnection("join");
+    const config = connectionConfig(settings, $("join-key").value);
     const allowed = await browser.permissions.request({ origins: [config.permission] });
-    if (!allowed) throw new Error("Firefox did not grant access to the relay.");
+    if (!allowed) throw new Error("Firefox did not grant access to the service that connects the two browsers.");
     remote = await RemoteSession.connect(config, endConnection);
+    rememberRelay(settings, config.base);
     $("join-key").value = "";
     local.network.reset();
     displayNetwork({ tabId: null, entries: [] });
@@ -394,7 +452,8 @@ $("join").addEventListener("submit", (event) => {
 $("share").addEventListener("submit", (event) => {
   event.preventDefault();
   operation(async () => {
-    const config = relayConfig($("host-url").value);
+    const settings = chosenConnection("host");
+    const config = connectionConfig(settings);
     const allowed = await browser.permissions.request({ ...broadAccess, ...sharingConsent });
     if (!allowed) throw new Error("Website access and remote sharing consent are required.");
     access = true;
@@ -417,7 +476,11 @@ $("share").addEventListener("submit", (event) => {
     const windowCount = `${chosen.length} window${chosen.length === 1 ? "" : "s"}`;
     const session = new ShareSession(config, control, (paired) => {
       $("code-label").hidden = paired;
-      if (paired) $("code").value = "";
+      $("copy-invite").hidden = paired;
+      if (paired) {
+        $("code").value = "";
+        shareInvite = "";
+      }
       $("connected-description").textContent = paired
         ? `Controller connected, end-to-end encrypted. Sharing ${windowCount}. ${siteMode === "ask" ? "New sites need your approval." : "Any website is allowed."} HTTP and console capture is ${shareNetwork ? "allowed" : "off"}; uploads are ${allowUploads ? "allowed" : "off"}.`
         : "Give the pairing code to your controller.";
@@ -431,8 +494,12 @@ $("share").addEventListener("submit", (event) => {
     clearedPage();
     $("connected-title").textContent = "Sharing this Firefox window";
     $("connected-description").textContent = `Sharing ${windowCount}. Give the pairing code to your controller. It works once.`;
+    rememberRelay(settings, config.base);
+    shareInvite = `${describeConnection(settings, config)}
+Pairing code: ${session.code}`;
     $("code").value = session.code;
     $("code-label").hidden = false;
+    $("copy-invite").hidden = false;
     navigate("connection");
   });
 });
@@ -446,6 +513,10 @@ $("handover").addEventListener("click", () => operation(async () => {
   status("This tab is now available to the controller.");
 }));
 $("code").addEventListener("focus", () => $("code").select());
+$("copy-invite").addEventListener("click", () => operation(async () => {
+  await navigator.clipboard.writeText(shareInvite);
+  status("Copied. Paste it to your agent; the code works once.");
+}));
 addEventListener("pagehide", () => {
   (share || remote)?.stop();
   local.network.reset();

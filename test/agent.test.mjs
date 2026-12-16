@@ -43,7 +43,7 @@ test("the stdio agent routes actions to named Firefox windows over the encrypted
   assert.ok((await rpc("tools/list")).tools.some(({ name }) => name === "firefox_act"));
 
   for (const session of ["local", "staging"]) {
-    const result = await call("firefox_connect", { session, code: hosts[session].code, relay });
+    const result = await call("firefox_connect", { session, code: hosts[session].code, method: "relay", relay });
     assert.equal(result.isError, undefined, result.content?.[0]?.text);
   }
   const listed = await call("firefox_sessions");

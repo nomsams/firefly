@@ -1,8 +1,9 @@
 import {
   commandBudget, commandLane, HANDSHAKE_MS, HEARTBEAT_MS, KEY_PATTERN, MAX_PARALLEL, MAX_RESULT_BYTES, PAIRING_MS,
-  PEER_TIMEOUT_MS, RELAY_WAIT_MS, relayAddress, validateCommand
+  PEER_TIMEOUT_MS, RELAY_URL, RELAY_WAIT_MS, relayAddress, validateCommand
 } from "./protocol.mjs";
 
+import { connectPeer, hostPeer, NTFY_URL, ntfyBackend, PeerTransport } from "./p2p.mjs";
 import { acceptHandshake, ChannelError, CodeUsedError, pairingKeys, refuseHandshake, startHandshake } from "./secure.mjs";
 
 export function newKey() {
@@ -10,16 +11,24 @@ export function newKey() {
 }
 
 // `secret` is the pairing code. The host side has none yet, so it is optional.
-export function relayConfig(address, secret) {
+export function relayConfig(address, secret, method = "relay") {
   const base = relayAddress(address);
   const url = new URL(base);
-  const config = { base, permission: `${url.protocol}//${url.hostname}/*` };
+  const config = { base, method, permission: `${url.protocol}//${url.hostname}/*` };
   if (secret !== undefined) {
     const key = secret.trim();
     if (!KEY_PATTERN.test(key)) throw new Error("Paste the full 64-character pairing code.");
     config.key = key;
   }
   return config;
+}
+
+// How two Firefoxes connect: "p2p" (a direct WebRTC channel; the address is only the service that introduces
+// them, a public ntfy topic unless a relay is given) or "relay" (everything goes through the relay).
+export function connectionConfig({ method = "p2p", relay, signaling } = {}, secret) {
+  if (method !== "p2p" && method !== "relay") throw new Error('Choose a connection method: "p2p" or "relay".');
+  if (method === "relay") return relayConfig(relay ?? RELAY_URL, secret, "relay");
+  return { ...relayConfig(relay ?? signaling ?? NTFY_URL, secret, "p2p"), signalKind: relay ? "relay" : "ntfy" };
 }
 
 export async function relayCall(config, route, { body, signal, keepalive, timeout = 8000 } = {}) {
@@ -45,6 +54,24 @@ export async function relayCall(config, route, { body, signal, keepalive, timeou
   return value;
 }
 
+const relayTransport = (config) => ({
+  recv: ({ sid, as, ack, wait, signal }) => relayCall(config, "recv", { body: { sid, as, ack, wait }, signal, timeout: wait + 6000 }),
+  send: ({ sid, to, m, signal }) => relayCall(config, "send", { body: { sid, to, m }, signal, timeout: 30000 }),
+  close: ({ sid }) => relayCall(config, "close", { body: { sid }, keepalive: true, timeout: 2000 })
+});
+
+// Introductions through a relay use one shared mailbox that nobody acknowledges, so every message stays listed.
+function relayBackend(config, keys) {
+  const body = { sid: keys.mailbox };
+  return {
+    put: (text, signal) => relayCall(config, "send", { body: { ...body, to: "h", m: text }, signal, timeout: 8000 }).then(() => {}),
+    list: async (signal) => (await relayCall(config, "recv", { body: { ...body, as: "h", ack: 0, wait: 0 }, signal, timeout: 8000 })).msgs
+      .map(({ m }) => m).filter((text) => typeof text === "string")
+  };
+}
+
+const signalBackend = (config, keys) => config.signalKind === "relay" ? relayBackend(config, keys) : ntfyBackend(config.base, keys.topic);
+
 const nap = (ms, signal) => new Promise((resolve) => {
   const timer = setTimeout(resolve, ms);
   signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
@@ -61,6 +88,8 @@ class Link {
 
   constructor(config, mailbox, side, timing = {}) {
     this.config = config;
+    this.transport = config.transport ?? relayTransport(config);
+    this.transport.watch?.((message) => this.fail(message));
     this.mailbox = mailbox;
     this.side = side;
     this.peer = side === "h" ? undefined : "h";
@@ -85,9 +114,7 @@ class Link {
   // Waits for new relay messages; an empty list means nothing arrived yet.
   async receive(wait = RELAY_WAIT_MS, signal = this.signal) {
     wait = Math.round(wait);
-    const { msgs } = await relayCall(this.config, "recv", {
-      body: { sid: this.mailbox, as: this.side, ack: this.#ack, wait }, signal, timeout: wait + 6000
-    });
+    const { msgs } = await this.transport.recv({ sid: this.mailbox, as: this.side, ack: this.#ack, wait, signal });
     if (!Array.isArray(msgs)) throw new Error("The relay sent an unexpected reply.");
     for (const { i } of msgs) if (Number.isSafeInteger(i)) this.#ack = Math.max(this.#ack, i);
     return msgs.map(({ m }) => m).filter((text) => typeof text === "string");
@@ -97,7 +124,7 @@ class Link {
     let failure;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        await relayCall(this.config, "send", { body: { sid: this.mailbox, to, m: text }, signal, timeout: 30000 });
+        await this.transport.send({ sid: this.mailbox, to, m: text, signal });
         return;
       } catch (error) {
         failure = error;
@@ -170,7 +197,8 @@ class Link {
     } catch {
       // The other side will notice the missing heartbeats.
     }
-    if (close) relayCall(this.config, "close", { body: { sid: this.mailbox }, keepalive: true, timeout: 2000 }).catch(() => {});
+    if (close) Promise.resolve(this.transport.close?.({ sid: this.mailbox })).catch(() => {});
+    this.transport.release?.();
   }
 
   stop() {
@@ -188,6 +216,7 @@ export class ShareSession {
   #active = new Map();
   #handshakeAt = 0;
   #pairing;
+  #peer;
 
   constructor(config, control, onStatus, onEnd, timing = {}) {
     this.config = config;
@@ -200,7 +229,16 @@ export class ShareSession {
 
   async start() {
     this.#keys = await pairingKeys(this.code);
-    this.#link = new Link(this.config, this.#keys.mailbox, "h", this.timing);
+    let transport;
+    if (this.config.method === "p2p") {
+      // The offer goes out first, so an unreachable signaling service is reported straight away.
+      transport = new PeerTransport();
+      this.#peer = await hostPeer({
+        config: this.config, keys: this.#keys, transport, backend: signalBackend(this.config, this.#keys),
+        onFail: (message) => this.stop(message), timing: this.timing
+      });
+    }
+    this.#link = new Link(transport ? { ...this.config, transport } : this.config, this.#keys.mailbox, "h", this.timing);
     this.#link.onFail = (message) => this.stop(message);
     // Fail early when the relay is wrong or down, and create the mailbox.
     await this.#link.receive(0);
@@ -287,6 +325,7 @@ export class ShareSession {
 
   stop(message = "Sharing stopped.") {
     const link = this.#link;
+    this.#peer?.stop();
     if (!link || !link.stop()) return;
     clearTimeout(this.#pairing);
     this.control.network.reset();
@@ -304,7 +343,10 @@ export class RemoteSession {
   static async connect(config, onEnd, timing = {}) {
     const keys = await pairingKeys(config.key);
     const { hello, finish, lane } = await startHandshake(keys);
-    const link = new Link(config, keys.mailbox, `c-${lane}`, timing);
+    const transport = config.method === "p2p"
+      ? await connectPeer({ config, keys, backend: signalBackend(config, keys), timing })
+      : undefined;
+    const link = new Link(transport ? { ...config, transport } : config, keys.mailbox, `c-${lane}`, timing);
     const until = performance.now() + (timing.handshakeMs ?? HANDSHAKE_MS);
     const wait = () => Math.max(100, Math.min(2000, until - performance.now()));
     let confirmed = false;

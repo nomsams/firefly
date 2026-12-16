@@ -60,7 +60,7 @@ test("the agent batches steps, turns screenshots into images and sends only allo
     return message.result;
   }
   const first = (result) => JSON.parse(result.content[0].text);
-  await call("firefox_connect", { session: "main", code: host.code, relay });
+  await call("firefox_connect", { session: "main", code: host.code, method: "relay", relay });
 
   const batch = await call("firefox_batch", {
     session: "main", summary: "Tour",

@@ -73,7 +73,44 @@ export async function pairingKeys(code) {
   const macKey = await subtle.importKey("raw", await hkdf(secret, zero, label("handshake mac")),
     { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
   const salt = await hkdf(secret, zero, label("key salt"));
-  return { mailbox, macKey, salt };
+  // Introductions for direct connections travel through a public service under a topic only code holders know.
+  const topic = `bd-${toHex(await hkdf(secret, zero, label("signal topic"))).slice(0, 48)}`;
+  const signalKey = await subtle.importKey("raw", await hkdf(secret, zero, label("signal key")), "AES-GCM", false, ["encrypt", "decrypt"]);
+  return { mailbox, macKey, salt, topic, signalKey };
+}
+
+async function pipe(bytes, transform) {
+  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(transform)).arrayBuffer());
+}
+
+export const signalNonce = () => toBase64Url(random(9));
+
+// An offer or answer for a direct connection, compressed and sealed with the pairing code. The service
+// that carries it sees neither addresses nor keys, and cannot alter it undetected.
+export async function sealSignal(keys, kind, nonce, text) {
+  const iv = random(12);
+  const plain = await pipe(encoder.encode(text), new CompressionStream("deflate-raw"));
+  const data = new Uint8Array(await subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: encoder.encode(`${LABEL}|signal|${kind}|${nonce}`) }, keys.signalKey, plain));
+  const sealed = `${kind}.${nonce}.${toBase64Url(iv)}.${toBase64Url(data)}`;
+  if (sealed.length > 3800) throw new ChannelError("The connection details were too large to send.");
+  return sealed;
+}
+
+// Returns { kind, nonce, text } for an authentic signal, or null for anything else.
+export async function openSignal(keys, sealed) {
+  try {
+    if (typeof sealed !== "string" || sealed.length > 4096) return null;
+    const [kind, nonce, iv, data, extra] = sealed.split(".");
+    if (extra !== undefined || (kind !== "offer" && kind !== "answer") || !/^[A-Za-z0-9_-]{8,24}$/.test(nonce ?? "")) return null;
+    const plain = new Uint8Array(await subtle.decrypt(
+      { name: "AES-GCM", iv: fromBase64Url(iv), additionalData: encoder.encode(`${LABEL}|signal|${kind}|${nonce}`) },
+      keys.signalKey, fromBase64Url(data)));
+    const text = decoder.decode(await pipe(plain, new DecompressionStream("deflate-raw")));
+    return text.length <= 30000 ? { kind, nonce, text } : null;
+  } catch {
+    return null;
+  }
 }
 
 const mac = async (keys, ...parts) => new Uint8Array(await subtle.sign("HMAC", keys.macKey, concat(...parts)));

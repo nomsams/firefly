@@ -3,10 +3,15 @@
   "version": "0.6.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "test": "node --test --test-concurrency=1",
     "relay": "node relay.mjs",
     "agent": "node agent.mjs"
+  },
+  "optionalDependencies": {
+    "node-datachannel": "^0.33.7"
   }
 }
