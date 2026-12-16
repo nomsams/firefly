@@ -77,6 +77,31 @@ Browser Desk includes a local Model Context Protocol (MCP) server for Codex CLI 
 3. Give the agent the **one-time pairing code** and a name for that browser, such as `local` or `staging`. Ask it to use `firefox_connect`. Pass the relay address the host used in `relay` (the default is `http://127.0.0.1:8765`). Several hosts can share one relay; each has its own code.
 4. Describe the task and name the browser to use for each step. For example, “In `staging` Firefox, open the Supabase project named Staging. Create an `events` table with a UUID primary key named `id` and a text column named `event_type`. Verify the table in the dashboard. Then show me the result in `local` Firefox.”
 
+### Several browsers and routing rules
+
+Pair as many Firefox windows as you like, each under its own name: regular Firefox and Firefox Nightly, a work profile, a staging machine. Install the add-on in each one, start sharing in each (they can use the same relay), and call `firefox_connect` once per browser with that browser's pairing code and a name such as `regular` or `nightly`. Each browser keeps its own signed-in accounts, cookies and saved logins.
+
+To say which site belongs in which browser, copy `browser-desk.config.example.json` to `browser-desk.config.json` next to `agent.mjs` (or set `BROWSER_DESK_CONFIG` to another path) and edit it:
+
+```json
+{
+  "mode": "enforce",
+  "rules": [
+    { "hosts": ["github.com"], "use": "nightly" },
+    { "hosts": ["supabase.com", "mail.google.com", "cloudflare.com"], "use": "regular" }
+  ],
+  "accounts": [{ "site": "github.com", "browser": "nightly", "account": "your user name" }]
+}
+```
+
+- A host such as `github.com` covers its subdomains; the most specific host wins, so `mail.google.com` can differ from `google.com`. Hosts are bare names: no `https://`, path or wildcard.
+- `use` is the name you gave the browser when connecting. In `enforce` mode (the default) `tabs.create` and `tabs.navigate` to a site in the wrong browser are refused with a message naming the right one. `warn` mode only adds a warning.
+- `firefox_route` tells the agent which browser a URL belongs in and whether it is connected. `firefox_sessions` lists the connected browsers, the rules and any notes. `tabs.list` and `page.inspect` mark a tab that is on a site belonging to another browser.
+- The agent reads the file on every call, so edits apply immediately. A file that is missing means no rules; one that is broken is reported and blocks navigation until fixed.
+- Redirects inside a browser (such as an OAuth sign-in that passes through another site) are not blocked: rules apply to the agent's own navigation.
+
+**There is deliberately no place for passwords.** The file names sites, browsers and the plain name of the signed-in account, and any other field (`password`, `token` and so on) is rejected. The add-on also refuses to type into password fields. Sign in yourself in each Firefox, or use Firefox's own saved logins, and the agent keeps working in that signed-in browser. When a site needs a sign-in, the agent should stop and ask you.
+
 ### What the agent can do
 
 - **Tabs:** list, open, navigate, switch, close, reload, go back and forward.

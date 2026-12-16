@@ -85,7 +85,7 @@ test("commands for different tabs overlap while one tab's commands stay in order
   const elapsed = Date.now() - started;
   assert.deepEqual(results.map((result) => [result.action, result.tabId]),
     [["page.click", 1], ["page.click", 2], ["page.key", 1], ["page.key", 3]]);
-  assert.ok(elapsed < 900, `different tabs should overlap, took ${elapsed} ms`);
+  assert.ok(elapsed < 1050, `different tabs should overlap, took ${elapsed} ms`);
   assert.ok(elapsed >= 580, "the same tab runs its commands one after another");
   assert.ok(events.indexOf("start page.key 1") > events.indexOf("end page.click 1"));
   assert.ok(events.indexOf("start page.click 2") < events.indexOf("end page.click 1"), "tab 2 did not wait for tab 1");

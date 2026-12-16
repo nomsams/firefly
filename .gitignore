@@ -5,3 +5,4 @@ release/
 *.xpi
 _site/
 _release/
+browser-desk.config.json

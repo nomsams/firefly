@@ -1,0 +1,12 @@
+{
+  "mode": "enforce",
+  "rules": [
+    { "hosts": ["github.com"], "use": "nightly", "note": "Signed in to GitHub in Firefox Nightly." },
+    { "hosts": ["supabase.com", "supabase.co"], "use": "regular" },
+    { "hosts": ["mail.google.com"], "use": "regular" },
+    { "hosts": ["cloudflare.com"], "use": "regular" }
+  ],
+  "accounts": [
+    { "site": "github.com", "browser": "nightly", "account": "your GitHub user name", "note": "Sign-in is done by you in Firefox." }
+  ]
+}
