@@ -98,6 +98,14 @@ jobs:
             exit 1
           fi
           npx --yes web-ext@10.8.0 sign --source-dir extension --artifacts-dir signed --channel unlisted
+      - name: Keep the signed package
+        # A signed version number cannot be signed again, so keep the file if a later step fails.
+        if: always() && steps.version.outputs.released == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-xpi
+          path: signed/
+          if-no-files-found: ignore
       - name: Package release files
         if: steps.version.outputs.released == 'false'
         run: |
@@ -108,11 +116,10 @@ jobs:
           cp "$xpifile" release/browser-desk.xpi
           # The signed package must match the committed extension source.
           check="$(mktemp -d)"
-          unzip -q release/browser-desk.xpi -d "$check"
-          rm -rf "$check/META-INF"
-          mkdir "$check/source"
+          mkdir "$check/signed" "$check/source"
+          unzip -q release/browser-desk.xpi -d "$check/signed"
           git archive HEAD extension | tar -xf - -C "$check/source"
-          diff -qr "$check/source/extension" "$check" -x source
+          node scripts/compare-package.mjs "$check/source/extension" "$check/signed"
           zip -q -X release/browser-desk-relay.zip relay.mjs agent.mjs extension/protocol.mjs extension/remote.mjs README.md
           cd release
           sha256sum browser-desk.xpi browser-desk-relay.zip > SHA256SUMS
