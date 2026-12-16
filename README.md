@@ -5,14 +5,16 @@ Browser Desk is a Firefox desktop sidebar for inspecting and controlling tabs in
 
 ## Install in Firefox
 
-### Try it now
+### Install the latest GitHub build
 
-1. Download the source ZIP and extract it. [Download the current source](https://github.com/nomsams/firefly/archive/refs/heads/main.zip)
-2. In Firefox desktop, paste `about:debugging#/runtime/this-firefox` into the address bar and press Enter.
-3. Click **Load Temporary Add-on** and select `firefly-main/extension/manifest.json` in the extracted folder.
-4. Open the puzzle-piece menu in the Firefox toolbar and click **Browser Desk**. The sidebar opens. Click **Allow website access** to inspect a page, click controls, scroll, or take screenshots.
+GitHub Actions builds Firefox packages on a GitHub-hosted runner when source code is pushed to `main`.
 
-You can also use the ZIP built by GitHub. Open a successful **Firefox add-on** run, download and extract its **firefox-build** artifact, then select the inner `browser-desk-unsigned.zip` at step 3. Firefox removes temporary add-ons when it restarts. [GitHub Actions runs](https://github.com/nomsams/firefly/actions/workflows/firefox.yml) · [Mozilla's temporary install guide](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+1. Sign in to GitHub and open the latest successful **Firefox add-on** run for `main`. [GitHub Actions runs](https://github.com/nomsams/firefly/actions/workflows/firefox.yml?query=branch%3Amain)
+2. Under **Artifacts**, download **firefox-build** and extract `firefox-build.zip`. Leave `browser-desk-unsigned.zip` inside it intact.
+3. In Firefox desktop, open `about:debugging#/runtime/this-firefox` and click **Load Temporary Add-on**. Select the inner `browser-desk-unsigned.zip` from step 2.
+4. Open the puzzle-piece menu in the Firefox toolbar and click **Browser Desk**. Click **Allow website access** to inspect pages, click controls, scroll, or take screenshots.
+
+Firefox removes temporary add-ons when it restarts. [Mozilla's temporary install guide](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
 
 ### Install a signed release
 
@@ -65,7 +67,7 @@ Give each pairing code to the agent or the Firefox controller sidebar that will 
 
 ## GitHub builds and checksums
 
-Every push to `main` and pull request runs `npm test` and Mozilla's extension linter, builds the add-on and relay ZIPs, and compares their contents with the checked-out Git commit. The **firefox-build** artifact includes `BUILD-COMMIT`, `SOURCE-SHA256SUMS`, and `SHA256SUMS`. GitHub checks the source and package hashes before uploading. [GitHub Actions runs](https://github.com/nomsams/firefly/actions/workflows/firefox.yml)
+Push the source to GitHub. The hosted runner runs `npm test` and Mozilla's extension linter on pushes to `main` and pull requests. It builds the add-on and relay ZIPs, compares their contents with the checked-out Git commit, and verifies their SHA-256 hashes before uploading **firefox-build**. The artifact includes `BUILD-COMMIT`, `SOURCE-SHA256SUMS`, and `SHA256SUMS`. [GitHub Actions runs](https://github.com/nomsams/firefly/actions/workflows/firefox.yml)
 
 To verify a download on Windows, run PowerShell in the folder containing the package and compare the hash with the matching line in `SHA256SUMS`. Use `browser-desk.xpi` in place of the ZIP name for a signed release.
 
