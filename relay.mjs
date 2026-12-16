@@ -7,6 +7,8 @@ import { KEY_PATTERN, MAX_MESSAGE_BYTES } from "./extension/protocol.mjs";
 const MAX_WAIT_MS = 25000;
 const MAX_ROOMS = 64;
 const MAX_ROOM_MESSAGES = 256;
+const MAX_BOXES = 8;
+const SIDE = /^(?:h|c-[a-f0-9]{16})$/;
 const MAX_ROOM_BYTES = 3 * MAX_MESSAGE_BYTES;
 const ROOM_IDLE_MS = 120000;
 
@@ -51,7 +53,7 @@ export function createRelay({ roomIdleMs = ROOM_IDLE_MS, maxRooms = MAX_ROOMS } 
     let found = rooms.get(id);
     if (!found && create) {
       if (rooms.size >= maxRooms) throw problem(429, "The relay is full. Try again later.");
-      found = { boxes: { h: newBox(), c: newBox() }, touched: Date.now() };
+      found = { boxes: { h: newBox() }, touched: Date.now() };
       rooms.set(id, found);
     }
     if (found) found.touched = Date.now();
@@ -64,6 +66,14 @@ export function createRelay({ roomIdleMs = ROOM_IDLE_MS, maxRooms = MAX_ROOMS } 
     box.waiter = undefined;
     clearTimeout(waiter.timer);
     reply(waiter.response, 200, body);
+  }
+
+  function boxOf(found, side) {
+    if (!found.boxes[side]) {
+      if (Object.keys(found.boxes).length >= MAX_BOXES) throw problem(429, "Too many controllers for this session.");
+      found.boxes[side] = newBox();
+    }
+    return found.boxes[side];
   }
 
   const pending = (box) => ({ msgs: box.queue.map(({ i, m }) => ({ i, m })) });
@@ -80,7 +90,7 @@ export function createRelay({ roomIdleMs = ROOM_IDLE_MS, maxRooms = MAX_ROOMS } 
   }
 
   function mailbox(body, key) {
-    if (typeof body.sid !== "string" || !KEY_PATTERN.test(body.sid) || !["h", "c"].includes(body[key])) {
+    if (typeof body.sid !== "string" || !KEY_PATTERN.test(body.sid) || typeof body[key] !== "string" || !SIDE.test(body[key])) {
       throw problem(400, "Invalid mailbox.");
     }
     return { id: body.sid, side: body[key] };
@@ -98,7 +108,7 @@ export function createRelay({ roomIdleMs = ROOM_IDLE_MS, maxRooms = MAX_ROOMS } 
       if (typeof body.m !== "string" || !body.m.length || body.m.length > MAX_MESSAGE_BYTES) {
         throw problem(413, "Message is empty or too large.");
       }
-      const box = room(id, true).boxes[side];
+      const box = boxOf(room(id, true), side);
       if (box.queue.length >= MAX_ROOM_MESSAGES || box.bytes + body.m.length > MAX_ROOM_BYTES) {
         throw problem(429, "The mailbox is full.");
       }
@@ -114,7 +124,7 @@ export function createRelay({ roomIdleMs = ROOM_IDLE_MS, maxRooms = MAX_ROOMS } 
       const { id, side } = mailbox(body, "as");
       const ack = Number.isSafeInteger(body.ack) && body.ack >= 0 ? body.ack : 0;
       const wait = Number.isSafeInteger(body.wait) ? Math.min(Math.max(body.wait, 0), MAX_WAIT_MS) : 0;
-      const box = room(id, true).boxes[side];
+      const box = boxOf(room(id, true), side);
       dropAcknowledged(box, ack);
       if (box.queue.length || !wait) {
         reply(response, 200, pending(box));

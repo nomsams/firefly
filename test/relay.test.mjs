@@ -6,6 +6,7 @@ import { createRelay } from "../relay.mjs";
 import { relayAddress, webUrl } from "../extension/protocol.mjs";
 
 const room = "a".repeat(64);
+const lane = "c-0123456789abcdef";
 
 async function setup(t, options) {
   const server = createRelay(options).listen(0, "127.0.0.1");
@@ -28,7 +29,7 @@ test("stores messages per mailbox until they are acknowledged", async (t) => {
   const call = await setup(t);
   assert.deepEqual((await call("send", { sid: room, to: "h", m: "one" })).body, { i: 1 });
   assert.deepEqual((await call("send", { sid: room, to: "h", m: "two" })).body, { i: 2 });
-  assert.deepEqual((await call("recv", { sid: room, as: "c" })).body, { msgs: [] }, "the other mailbox is separate");
+  assert.deepEqual((await call("recv", { sid: room, as: lane })).body, { msgs: [] }, "the other mailbox is separate");
   assert.deepEqual((await call("recv", { sid: room, as: "h" })).body.msgs.map((entry) => entry.m), ["one", "two"]);
   assert.deepEqual((await call("recv", { sid: room, as: "h" })).body.msgs.map((entry) => entry.m), ["one", "two"], "unacknowledged messages repeat");
   assert.deepEqual((await call("recv", { sid: room, as: "h", ack: 1 })).body.msgs.map((entry) => entry.m), ["two"]);
@@ -38,9 +39,9 @@ test("stores messages per mailbox until they are acknowledged", async (t) => {
 
 test("a waiting receiver is released as soon as a message arrives", async (t) => {
   const call = await setup(t);
-  const waiting = call("recv", { sid: room, as: "c", wait: 5000 });
+  const waiting = call("recv", { sid: room, as: lane, wait: 5000 });
   await pause(60);
-  await call("send", { sid: room, to: "c", m: "hi" });
+  await call("send", { sid: room, to: lane, m: "hi" });
   const started = Date.now();
   assert.deepEqual((await waiting).body.msgs.map((entry) => entry.m), ["hi"]);
   assert.ok(Date.now() - started < 1000);
@@ -52,7 +53,7 @@ test("a waiting receiver is released as soon as a message arrives", async (t) =>
 test("closing a mailbox releases waiters and drops stored messages", async (t) => {
   const call = await setup(t);
   await call("send", { sid: room, to: "h", m: "kept?" });
-  const waiting = call("recv", { sid: room, as: "c", wait: 5000 });
+  const waiting = call("recv", { sid: room, as: lane, wait: 5000 });
   await pause(60);
   await call("close", { sid: room });
   assert.deepEqual((await waiting).body, { msgs: [], closed: true });
@@ -73,6 +74,19 @@ test("rejects malformed, foreign and oversized requests", async (t) => {
   await call("send", { sid: "b".repeat(64), to: "h", m: "x" });
   await call("send", { sid: "c".repeat(64), to: "h", m: "x" });
   assert.equal((await call("send", { sid: "d".repeat(64), to: "h", m: "x" })).status, 429, "room limit");
+});
+
+test("gives each controller lane its own queue and limits how many exist", async (t) => {
+  const call = await setup(t);
+  const other = "c-fedcba9876543210";
+  await call("send", { sid: room, to: lane, m: "for the first" });
+  assert.deepEqual((await call("recv", { sid: room, as: other, ack: 99 })).body, { msgs: [] }, "another lane sees nothing and cannot acknowledge it away");
+  assert.deepEqual((await call("recv", { sid: room, as: lane })).body.msgs.map((entry) => entry.m), ["for the first"]);
+  assert.equal((await call("send", { sid: room, to: "c", m: "x" })).status, 400, "the old shared lane is gone");
+  for (let index = 0; index < 5; index += 1) {
+    assert.equal((await call("send", { sid: room, to: `c-${String(index).padStart(16, "0")}`, m: "x" })).status, 200);
+  }
+  assert.equal((await call("send", { sid: room, to: "c-aaaaaaaaaaaaaaaa", m: "x" })).status, 429, "too many controller lanes");
 });
 
 test("forgets idle mailboxes", async (t) => {

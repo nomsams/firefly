@@ -19,6 +19,7 @@ const VERSION = 2;
 const LABEL = "browser-desk/2";
 
 export class ChannelError extends Error {}
+export class CodeUsedError extends ChannelError {}
 
 export const toHex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
@@ -111,6 +112,11 @@ function handshakeFields(message) {
 
 const HELLO = encoder.encode("hello");
 const WELCOME = encoder.encode("welcome");
+const USED = encoder.encode("used");
+
+// Each controller reads its own lane of the mailbox, named after its hello nonce, so a second
+// controller can never take messages meant for the first.
+const laneOf = (nonce) => toHex(nonce.slice(0, 8));
 
 async function openChannel(keys, role, secret, controller, host) {
   const transcript = new Uint8Array(await subtle.digest("SHA-256",
@@ -133,6 +139,19 @@ export async function startHandshake(keys) {
     v: VERSION, t: "hello", k: toBase64Url(own.publicKey), n: toBase64Url(nonce), m: toBase64Url(tag)
   });
   async function finish(reply) {
+    let kind;
+    try {
+      kind = JSON.parse(reply)?.t;
+    } catch {
+      throw new ChannelError("Not a Browser Desk message.");
+    }
+    if (kind === "used") {
+      const used = parse(reply, "used");
+      if (await macOk(keys, fromBase64Url(used.m), USED, own.publicKey, nonce)) {
+        throw new CodeUsedError("This pairing code was already used. Ask the host to start sharing again.");
+      }
+      throw new ChannelError("The reply did not match the pairing code.");
+    }
     const { key, nonce: hostNonce, tag: hostTag } = handshakeFields(parse(reply, "welcome"));
     if (!await macOk(keys, hostTag, WELCOME, own.publicKey, nonce, key, hostNonce)) {
       throw new ChannelError("The host's reply did not match the pairing code.");
@@ -141,7 +160,7 @@ export async function startHandshake(keys) {
     return openChannel(keys, "controller", secret,
       { key: own.publicKey, nonce }, { key, nonce: hostNonce });
   }
-  return { hello, finish };
+  return { hello, finish, lane: laneOf(nonce) };
 }
 
 // Host side. Throws unless the hello proves knowledge of the pairing code.
@@ -156,7 +175,15 @@ export async function acceptHandshake(keys, helloText) {
     v: VERSION, t: "welcome", k: toBase64Url(own.publicKey), n: toBase64Url(hostNonce), m: toBase64Url(welcomeTag)
   });
   const channel = await openChannel(keys, "host", secret, { key, nonce }, { key: own.publicKey, nonce: hostNonce });
-  return { reply, channel };
+  return { reply, channel, lane: laneOf(nonce) };
+}
+
+// Host side, once a controller is already confirmed: tells a code holder that the code is spent.
+export async function refuseHandshake(keys, helloText) {
+  const { key, nonce, tag } = handshakeFields(parse(helloText, "hello"));
+  if (!await macOk(keys, tag, HELLO, key, nonce)) throw new ChannelError("The hello did not match the pairing code.");
+  const used = await mac(keys, USED, key, nonce);
+  return { reply: JSON.stringify({ v: VERSION, t: "used", m: toBase64Url(used) }), lane: laneOf(nonce) };
 }
 
 const be64 = (value) => {

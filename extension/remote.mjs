@@ -2,7 +2,7 @@ import {
   COMMAND_MS, HANDSHAKE_MS, HEARTBEAT_MS, KEY_PATTERN, MAX_RESULT_BYTES, PAIRING_MS, PEER_TIMEOUT_MS,
   RELAY_WAIT_MS, relayAddress, validateCommand
 } from "./protocol.mjs";
-import { acceptHandshake, ChannelError, pairingKeys, startHandshake } from "./secure.mjs";
+import { acceptHandshake, ChannelError, CodeUsedError, pairingKeys, refuseHandshake, startHandshake } from "./secure.mjs";
 
 export function newKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -62,7 +62,7 @@ class Link {
     this.config = config;
     this.mailbox = mailbox;
     this.side = side;
-    this.peer = side === "h" ? "c" : "h";
+    this.peer = side === "h" ? undefined : "h";
     this.peerTimeoutMs = timing.peerTimeoutMs ?? PEER_TIMEOUT_MS;
     this.heartbeatMs = timing.heartbeatMs ?? HEARTBEAT_MS;
   }
@@ -92,11 +92,11 @@ class Link {
     return msgs.map(({ m }) => m).filter((text) => typeof text === "string");
   }
 
-  async post(text, signal) {
+  async post(text, signal, to = this.peer) {
     let failure;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        await relayCall(this.config, "send", { body: { sid: this.mailbox, to: this.peer, m: text }, signal, timeout: 30000 });
+        await relayCall(this.config, "send", { body: { sid: this.mailbox, to, m: text }, signal, timeout: 30000 });
         return;
       } catch (error) {
         failure = error;
@@ -224,10 +224,15 @@ export class ShareSession {
       return;
     }
     if (type === "hello") {
-      if (this.#locked) return;
       try {
-        const { reply, channel } = await acceptHandshake(this.#keys, text);
+        if (this.#locked) {
+          const { reply, lane } = await refuseHandshake(this.#keys, text);
+          await link.post(reply, undefined, `c-${lane}`);
+          return;
+        }
+        const { reply, channel, lane } = await acceptHandshake(this.#keys, text);
         link.channel = channel;
+        link.peer = `c-${lane}`;
         link.heard = this.#handshakeAt = performance.now();
         await link.post(reply);
       } catch {
@@ -290,8 +295,8 @@ export class RemoteSession {
   // Pairs with a host. `timing` lets tests shorten the waits.
   static async connect(config, onEnd, timing = {}) {
     const keys = await pairingKeys(config.key);
-    const link = new Link(config, keys.mailbox, "c", timing);
-    const { hello, finish } = await startHandshake(keys);
+    const { hello, finish, lane } = await startHandshake(keys);
+    const link = new Link(config, keys.mailbox, `c-${lane}`, timing);
     const until = performance.now() + (timing.handshakeMs ?? HANDSHAKE_MS);
     const wait = () => Math.max(100, Math.min(2000, until - performance.now()));
     let confirmed = false;
@@ -302,8 +307,9 @@ export class RemoteSession {
           if (link.channel) break;
           try {
             link.channel = await finish(text);
-          } catch {
-            // Not the host's reply to this hello.
+          } catch (error) {
+            if (error instanceof CodeUsedError) throw error;
+            // Anything else is not the host's reply to this hello.
           }
         }
       }

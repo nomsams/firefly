@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  acceptHandshake, ChannelError, fromBase64Url, fromHex, pairingKeys, startHandshake, toBase64Url, toHex
+  acceptHandshake, ChannelError, CodeUsedError, fromBase64Url, fromHex, pairingKeys, refuseHandshake, startHandshake,
+  toBase64Url, toHex
 } from "../extension/secure.mjs";
 
 const code = "ab".repeat(32);
@@ -63,6 +64,19 @@ test("tampered, duplicated, reflected and foreign records are ignored", async ()
 
   const other = await pair();
   assert.equal(await other.host.open(await controller.seal({ n: 3 })), null, "another session");
+});
+
+test("a spent code is refused with a message only a code holder can produce", async () => {
+  const keys = await pairingKeys(code);
+  const { hello, finish, lane } = await startHandshake(keys);
+  const { reply, lane: refusedLane } = await refuseHandshake(keys, hello);
+  assert.equal(refusedLane, lane);
+  assert.match(lane, /^[a-f0-9]{16}$/);
+  await assert.rejects(finish(reply), CodeUsedError);
+
+  const forged = await refuseHandshake(await pairingKeys(otherCode), (await startHandshake(await pairingKeys(otherCode))).hello);
+  await assert.rejects(finish(forged.reply), (error) => error instanceof ChannelError && !(error instanceof CodeUsedError));
+  await assert.rejects(refuseHandshake(await pairingKeys(otherCode), hello), ChannelError);
 });
 
 test("a lost record is reported instead of skipped", async () => {

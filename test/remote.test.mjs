@@ -84,12 +84,34 @@ test("the pairing code only works for the first controller and not at all when w
   );
   const { controller } = await join(t, config, host.code);
   assert.equal(await controller.run({ action: "tabs.list" }), "tabs.list");
+  const started = Date.now();
   await assert.rejects(
-    RemoteSession.connect({ ...config, key: host.code }, () => {}, { ...fast, handshakeMs: 700 }),
-    /host did not answer/
+    RemoteSession.connect({ ...config, key: host.code }, () => {}, { ...fast, handshakeMs: 5000 }),
+    /already used/
   );
+  assert.ok(Date.now() - started < 2000, "a used code is refused straight away");
   assert.equal(await controller.run({ action: "tabs.list" }), "tabs.list", "the first controller is unaffected");
   assert.deepEqual(statuses, [true]);
+});
+
+test("a second controller cannot disturb the first or flood the relay", async (t) => {
+  const original = globalThis.fetch;
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    requests += 1;
+    return original(url, init);
+  });
+  const { config } = await startRelay(t);
+  const { host } = await share(t, config, async ({ action }) => action, { heartbeatMs: 300, peerTimeoutMs: 5000 });
+  const { controller } = await join(t, config, host.code, { heartbeatMs: 300, peerTimeoutMs: 5000 });
+  requests = 0;
+  const intruder = RemoteSession.connect({ ...config, key: host.code }, () => {}, { handshakeMs: 4000 });
+  await assert.rejects(intruder, /already used/);
+  for (let round = 0; round < 6; round += 1) {
+    assert.equal(await controller.run({ action: "tabs.list" }), "tabs.list");
+    await pause(150);
+  }
+  assert.ok(requests < 120, `expected a calm connection, saw ${requests} requests`);
 });
 
 test("either side can end the session and the other finds out", async (t) => {
