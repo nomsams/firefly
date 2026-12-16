@@ -151,7 +151,7 @@ export function createRelay(ownerKey, { leaseMs = LEASE_MS, commandMs = COMMAND_
       }
       if (route === "/v1/controller/action") {
         const owner = session;
-        const command = await readJson(request, 8192);
+        const command = await readJson(request, 32 * 1024);
         expire();
         if (session !== owner) throw problem(409, "The remote session has ended.");
         if (!validateCommand(command)) throw problem(400, "Unsupported browser command.");

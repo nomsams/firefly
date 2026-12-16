@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,12 +14,46 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
+          package-manager-cache: false
       - run: npm test
       - run: npx --yes web-ext@10.8.0 lint --source-dir extension
+      - name: Build and verify Firefox packages
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          git ls-files -z -- README.md package.json relay.mjs agent.mjs extension test .github/workflows/firefox.yml |
+            xargs -0 sha256sum > build/SOURCE-SHA256SUMS
+          git rev-parse HEAD > build/BUILD-COMMIT
+          node -e "if (require('./package.json').version !== require('./extension/manifest.json').version) process.exit(1)"
+          npx --yes web-ext@10.8.0 build --source-dir extension --artifacts-dir build --filename browser-desk-unsigned.zip
+          zip -q -X build/browser-desk-relay.zip relay.mjs agent.mjs extension/protocol.mjs extension/remote.mjs README.md
+
+          check="$(mktemp -d)"
+          mkdir -p "$check/source" "$check/extension" "$check/relay"
+          git archive HEAD extension README.md relay.mjs agent.mjs | tar -xf - -C "$check/source"
+          unzip -q build/browser-desk-unsigned.zip -d "$check/extension"
+          unzip -q build/browser-desk-relay.zip -d "$check/relay"
+          diff -qr "$check/source/extension" "$check/extension"
+          for file in relay.mjs agent.mjs README.md extension/protocol.mjs extension/remote.mjs; do
+            cmp "$check/source/$file" "$check/relay/$file"
+          done
+          test "$(find "$check/relay" -type f | wc -l)" -eq 5
+          sha256sum --check build/SOURCE-SHA256SUMS
+          cd build
+          sha256sum browser-desk-unsigned.zip browser-desk-relay.zip > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Upload Firefox build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firefox-build
+          path: build/
+          if-no-files-found: error
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -27,10 +62,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
+          package-manager-cache: false
       - name: Check release version
         run: |
           version="$(node -p "require('./extension/manifest.json').version")"
@@ -48,8 +86,11 @@ jobs:
           xpifile="$(find signed -maxdepth 1 -name '*.xpi' -print -quit)"
           test -n "$xpifile"
           cp "$xpifile" release/browser-desk.xpi
-          zip release/browser-desk-relay.zip relay.mjs extension/protocol.mjs README.md
+          zip -q -X release/browser-desk-relay.zip relay.mjs agent.mjs extension/protocol.mjs extension/remote.mjs README.md
+          cd release
+          sha256sum browser-desk.xpi browser-desk-relay.zip > SHA256SUMS
+          sha256sum --check SHA256SUMS
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" release/browser-desk.xpi release/browser-desk-relay.zip --verify-tag --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" release/browser-desk.xpi release/browser-desk-relay.zip release/SHA256SUMS --verify-tag --generate-notes

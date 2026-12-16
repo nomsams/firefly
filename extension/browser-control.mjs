@@ -43,6 +43,11 @@ export class BrowserControl {
         return publicTab(await browser.tabs.create({
           windowId: this.windowId, url: command.url ? webUrl(command.url) : "about:blank"
         }));
+      case "tabs.navigate":
+        await this.#tab(tabId);
+        signal?.throwIfAborted();
+        await browser.tabs.update(tabId, { url: webUrl(command.url) });
+        return { message: "Navigating the tab." };
       case "tabs.switch":
         await this.#tab(tabId);
         signal?.throwIfAborted();

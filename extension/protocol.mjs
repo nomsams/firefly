@@ -15,6 +15,8 @@ export function validateCommand(command) {
       return true;
     case "tabs.create":
       return text(command.url, 4096);
+    case "tabs.navigate":
+      return tabId(command.tabId) && text(command.url, 4096) && command.url.length > 0;
     case "tabs.switch":
     case "tabs.close":
     case "tabs.reload":
@@ -25,8 +27,10 @@ export function validateCommand(command) {
     case "page.scroll":
       return tabId(command.tabId) && ["up", "down", "top", "bottom"].includes(command.direction);
     case "page.click":
+    case "page.fill":
       return tabId(command.tabId) && text(command.snapshot, 100) &&
-        Number.isInteger(command.index) && command.index >= 0 && command.index < 60;
+        Number.isInteger(command.index) && command.index >= 0 && command.index < 60 &&
+        (command.action === "page.click" || text(command.value, 4000));
     default:
       return false;
   }

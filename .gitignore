@@ -1,4 +1,5 @@
 node_modules/
+build/
 web-ext-artifacts/
 release/
 *.xpi
