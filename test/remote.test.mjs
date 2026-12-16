@@ -47,22 +47,48 @@ test("runs commands in order through the relay and the relay only ever sees ciph
   const events = [];
   const { host } = await share(t, config, async ({ action }) => {
     events.push(`start ${action}`);
-    if (action === "tabs.list") await pause(400);
+    if (action === "page.inspect") await pause(400);
     events.push(`end ${action}`);
     return { action, text: "SECRET page text" };
   });
   const { controller } = await join(t, config, host.code);
   const results = await Promise.all([
-    controller.run({ action: "tabs.list" }),
+    controller.run({ action: "page.inspect", tabId: 1 }),
     controller.run({ action: "tabs.reload", tabId: 1 })
   ]);
-  assert.deepEqual(results.map((result) => result.action), ["tabs.list", "tabs.reload"]);
-  assert.deepEqual(events, ["start tabs.list", "end tabs.list", "start tabs.reload", "end tabs.reload"]);
+  assert.deepEqual(results.map((result) => result.action), ["page.inspect", "tabs.reload"]);
+  assert.deepEqual(events, ["start page.inspect", "end page.inspect", "start tabs.reload", "end tabs.reload"]);
   const wire = bodies.join("\n");
   assert.ok(bodies.length > 10, "traffic was captured");
-  for (const secret of [host.code, "SECRET", "tabs.list", "tabs.reload", "action"]) {
+  for (const secret of [host.code, "SECRET", "page.inspect", "tabs.reload", "action"]) {
     assert.ok(!wire.includes(secret), `the relay saw "${secret}"`);
   }
+});
+
+test("commands for different tabs overlap while one tab's commands stay in order", async (t) => {
+  const { config } = await startRelay(t);
+  const events = [];
+  const { host } = await share(t, config, async ({ action, tabId }) => {
+    events.push(`start ${action} ${tabId ?? "-"}`);
+    await pause(300);
+    events.push(`end ${action} ${tabId ?? "-"}`);
+    return { action, tabId };
+  });
+  const { controller } = await join(t, config, host.code);
+  const started = Date.now();
+  const results = await Promise.all([
+    controller.run({ action: "page.click", tabId: 1, index: 0, snapshot: "a" }),
+    controller.run({ action: "page.click", tabId: 2, index: 0, snapshot: "b" }),
+    controller.run({ action: "page.key", tabId: 1, key: "Enter" }),
+    controller.run({ action: "page.key", tabId: 3, key: "Enter" })
+  ]);
+  const elapsed = Date.now() - started;
+  assert.deepEqual(results.map((result) => [result.action, result.tabId]),
+    [["page.click", 1], ["page.click", 2], ["page.key", 1], ["page.key", 3]]);
+  assert.ok(elapsed < 900, `different tabs should overlap, took ${elapsed} ms`);
+  assert.ok(elapsed >= 580, "the same tab runs its commands one after another");
+  assert.ok(events.indexOf("start page.key 1") > events.indexOf("end page.click 1"));
+  assert.ok(events.indexOf("start page.click 2") < events.indexOf("end page.click 1"), "tab 2 did not wait for tab 1");
 });
 
 test("a host error reaches the controller and an invalid command never leaves it", async (t) => {

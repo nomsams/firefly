@@ -1,7 +1,10 @@
 import {
-  COMMAND_MS, HANDSHAKE_MS, HEARTBEAT_MS, KEY_PATTERN, MAX_RESULT_BYTES, PAIRING_MS, PEER_TIMEOUT_MS,
-  RELAY_WAIT_MS, relayAddress, validateCommand
+  COMMAND_MS, commandLane, HANDSHAKE_MS, HEARTBEAT_MS, KEY_PATTERN, MAX_PARALLEL, MAX_RESULT_BYTES, PAIRING_MS,
+  PEER_TIMEOUT_MS, RELAY_WAIT_MS, relayAddress, validateCommand
 } from "./protocol.mjs";
+
+// A screenshot may have to wait for running commands and bring its tab to the front.
+const commandBudget = (command) => command?.action === "page.screenshot" ? COMMAND_MS * 2 : COMMAND_MS;
 import { acceptHandshake, ChannelError, CodeUsedError, pairingKeys, refuseHandshake, startHandshake } from "./secure.mjs";
 
 export function newKey() {
@@ -184,7 +187,7 @@ export class ShareSession {
   #link;
   #keys;
   #locked = false;
-  #running = false;
+  #active = new Map();
   #handshakeAt = 0;
   #pairing;
 
@@ -257,12 +260,19 @@ export class ShareSession {
   async #run({ id, command }) {
     const link = this.#link;
     if (typeof id !== "string" || id.length > 64) return;
-    if (this.#running) {
-      link.send({ t: "res", id, error: "A browser command is already running." }).catch(() => {});
+    const lane = commandLane(command);
+    const refuse = !validateCommand(command) ? "Unsupported browser command."
+      : this.#active.size >= MAX_PARALLEL ? "Too many browser commands are running at once."
+      : [...this.#active.values()].includes(lane) ? "That tab already has a command running." : "";
+    if (refuse) {
+      link.send({ t: "res", id, error: refuse }).catch(() => {});
       return;
     }
-    this.#running = true;
-    const watchdog = setTimeout(() => this.stop("Firefox did not finish a browser command. Start sharing again."), COMMAND_MS + 1000);
+    this.#active.set(id, lane);
+    const watchdog = setTimeout(
+      () => this.stop("Firefox did not finish a browser command. Start sharing again."),
+      commandBudget(command) + 1000
+    );
     try {
       let result = await this.control.run(command, link.signal)
         .then((data) => ({ data }), (error) => ({ error: String(error.message).slice(0, 500) }));
@@ -273,7 +283,7 @@ export class ShareSession {
       // send() ended the session if the relay stayed unreachable.
     } finally {
       clearTimeout(watchdog);
-      this.#running = false;
+      this.#active.delete(id);
     }
   }
 
@@ -289,7 +299,7 @@ export class ShareSession {
 
 export class RemoteSession {
   #link;
-  #pending = Promise.resolve();
+  #lanes = new Map();
   #waiting = new Map();
 
   // Pairs with a host. `timing` lets tests shorten the waits.
@@ -359,9 +369,11 @@ export class RemoteSession {
     }
   }
 
+  // Commands for the same tab (or the same kind of global work) run in order; other tabs run alongside.
   run(command) {
     const link = this.#link;
-    const result = this.#pending.then(() => {
+    const lane = commandLane(command);
+    const result = (this.#lanes.get(lane) ?? Promise.resolve()).then(() => {
       if (link.stopped) throw new Error("Remote browser disconnected.");
       if (!validateCommand(command)) throw new Error("Unsupported browser command.");
       const id = crypto.randomUUID();
@@ -369,7 +381,7 @@ export class RemoteSession {
         const timer = setTimeout(() => {
           this.#waiting.delete(id);
           reject(new Error("No result arrived. Check the browser before retrying."));
-        }, COMMAND_MS + 4000);
+        }, commandBudget(command) + 4000);
         this.#waiting.set(id, { resolve, reject, timer });
       });
       answer.catch(() => {});
@@ -380,7 +392,11 @@ export class RemoteSession {
         throw error;
       });
     });
-    this.#pending = result.catch(() => {});
+    const tail = result.catch(() => {});
+    this.#lanes.set(lane, tail);
+    tail.then(() => {
+      if (this.#lanes.get(lane) === tail) this.#lanes.delete(lane);
+    });
     return result;
   }
 

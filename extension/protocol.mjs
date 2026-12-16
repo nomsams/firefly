@@ -26,6 +26,14 @@ const ref = (command) => tabId(command.tabId) && text(command.snapshot, 100) && 
 const keyName = (value) => typeof value === "string" &&
   (value === "Space" || NAMED_KEYS.includes(value) || (Array.from(value).length === 1 && !/[\u0000-\u001f\u007f]/.test(value)));
 
+// Commands in the same lane run one after another; different lanes can run at the same time.
+export function commandLane(command) {
+  if (Number.isSafeInteger(command?.tabId)) return `tab:${command.tabId}`;
+  return String(command?.action).startsWith("network.") ? "network" : "global";
+}
+
+export const MAX_PARALLEL = 6;
+
 export function validateCommand(command) {
   switch (command?.action) {
     case "tabs.list":
@@ -33,7 +41,7 @@ export function validateCommand(command) {
     case "network.stop":
       return true;
     case "tabs.create":
-      return text(command.url, 4096);
+      return text(command.url, 4096) && optional(command.windowId, (id) => tabId(id));
     case "tabs.navigate":
       return tabId(command.tabId) && text(command.url, 4096) && command.url.length > 0;
     case "tabs.switch":

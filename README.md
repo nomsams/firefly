@@ -47,7 +47,7 @@ The **host** is the computer whose Firefox window you want to operate. The **con
    ```
 
    For two Firefox windows on one computer, the default is enough.
-2. On the host, open **Connection → Share this Firefox window**, enter the relay's address, and select **Start sharing**. Approve Firefox's permissions. Enable HTTP traffic sharing only if the controller needs it. Firefox shows a one-time pairing code.
+2. On the host, open **Connection → Share this Firefox window**, enter the relay's address, and select **Start sharing**. Approve Firefox's permissions. Tick the Firefox windows to share (this window is ticked by default; private windows are never listed). Enable HTTP traffic sharing only if the controller needs it. Firefox shows a one-time pairing code.
 3. Give the pairing code to the controller by a channel you trust, such as a message to yourself. On the controller, open **Connection → Connect to another Firefox**, enter the same relay address and the code, and select **Connect**. The **Browser** and **Network** sections now target the shared window.
 4. To stop sharing, select **End session** or close either sidebar. A session also ends when either side stops responding for 20 seconds, and a code that is not used within 10 minutes expires.
 
@@ -80,6 +80,7 @@ Browser Desk includes a local Model Context Protocol (MCP) server for Codex CLI 
 ### What the agent can do
 
 - **Tabs:** list, open, navigate, switch, close, reload, go back and forward.
+- **Many tabs and windows:** every action takes a tab id, so the agent can work in any tab of the shared windows without switching to it. Commands for different tabs run at the same time (up to 6); commands for one tab run in order. Clicks, key presses and typing report any tabs they opened as `newTabs`. A screenshot of a background tab briefly brings it forward and then restores the tab you were on.
 - **Read:** page text and up to 200 visible controls (including open shadow DOM and same-origin frames), optionally filtered with `query`; screenshots; opt-in network capture.
 - **Pointer:** `page.click`, `page.dblclick`, `page.rightclick` and `page.hover` scroll the control into view, move a visible blue cursor to it and send the full pointer and mouse event sequence a real mouse sends (over, enter, move, down, up, click). If another element covers the control, the agent gets an error naming it. `page.clickAt` clicks viewport coordinates for canvases and maps.
 - **Keyboard:** `page.type` types into a field with key events (`clear` replaces the contents), `page.key` presses Enter, Tab, Escape, arrows, Home/End, PageUp/PageDown, Backspace/Delete or any character, with Ctrl/Shift/Alt/Meta. `page.fill` sets a whole field or select at once.

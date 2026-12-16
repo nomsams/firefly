@@ -71,3 +71,7 @@ summary { cursor: pointer; }
 pre { font: 12px/1.45 ui-monospace, monospace; background: #11171a; padding: 7px; margin: 5px 0; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 figure img { width: 100%; border-radius: 6px; border: 1px solid var(--line); }
 a { color: var(--accent); }
+
+fieldset.windows { border: 0; margin: 0 0 8px; padding: 0; }
+fieldset.windows legend { color: var(--muted); font-size: 12px; padding: 0 0 4px; }
+#window-list { display: grid; gap: 6px; }

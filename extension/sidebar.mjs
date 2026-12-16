@@ -63,6 +63,30 @@ function render() {
 function navigate(section) {
   view = section;
   render();
+  if (section === "connection") renderWindows().catch(() => {});
+}
+
+// Lists the Firefox windows that can be shared. Only this window is ticked at first.
+async function renderWindows() {
+  const list = $("window-list");
+  const windows = (await browser.windows.getAll({ populate: true, windowTypes: ["normal"] })).filter((win) => !win.incognito);
+  const first = !list.childElementCount;
+  const ticked = new Set([...list.querySelectorAll("input:checked")].map((box) => Number(box.value)));
+  const rows = windows.map((win, index) => {
+    const row = node("label");
+    row.className = "check";
+    const box = node("input");
+    box.type = "checkbox";
+    box.value = String(win.id);
+    box.checked = first ? win.id === windowId : ticked.has(win.id);
+    const front = win.tabs?.find((tab) => tab.active);
+    const title = (front?.title || "").slice(0, 40);
+    row.append(box, document.createTextNode(
+      `${win.id === windowId ? "This window" : `Window ${index + 1}`} · ${win.tabs?.length ?? 0} tab${win.tabs?.length === 1 ? "" : "s"}${title ? ` · ${title}` : ""}`
+    ));
+    return row;
+  });
+  list.replaceChildren(...rows);
 }
 
 function clearedPage() {
@@ -298,12 +322,16 @@ $("share").addEventListener("submit", (event) => {
     if (!allowed) throw new Error("Website access and remote sharing consent are required.");
     access = true;
     const shareNetwork = $("share-network").checked;
-    const control = new BrowserControl(windowId, { remote: true, shareNetwork });
+    const chosen = [...$("window-list").querySelectorAll("input:checked")].map((box) => Number(box.value));
+    if (!chosen.length) throw new Error("Choose at least one window to share.");
+    chosen.sort((a, b) => Number(b === windowId) - Number(a === windowId));
+    const control = new BrowserControl(chosen, { remote: true, shareNetwork });
+    const windowCount = `${chosen.length} window${chosen.length === 1 ? "" : "s"}`;
     const session = new ShareSession(config, control, (paired) => {
       $("code-label").hidden = paired;
       if (paired) $("code").value = "";
       $("connected-description").textContent = paired
-        ? `Controller connected, end-to-end encrypted. HTTP capture is ${shareNetwork ? "allowed" : "off"}.`
+        ? `Controller connected, end-to-end encrypted. Sharing ${windowCount}. HTTP capture is ${shareNetwork ? "allowed" : "off"}.`
         : "Give the pairing code to your controller.";
     }, endConnection);
     await session.start();
@@ -312,7 +340,7 @@ $("share").addEventListener("submit", (event) => {
     displayNetwork({ tabId: null, entries: [] });
     clearedPage();
     $("connected-title").textContent = "Sharing this Firefox window";
-    $("connected-description").textContent = "Give the pairing code to your controller. It works once.";
+    $("connected-description").textContent = `Sharing ${windowCount}. Give the pairing code to your controller. It works once.`;
     $("code").value = session.code;
     $("code-label").hidden = false;
     navigate("connection");

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { MAX_TARGETS, NAMED_KEYS, validateCommand } from "../extension/protocol.mjs";
+import { commandLane, MAX_TARGETS, NAMED_KEYS, validateCommand } from "../extension/protocol.mjs";
 
 const context = {};
 runInNewContext(readFileSync(new URL("../extension/keys.js", import.meta.url), "utf8"), context);
@@ -32,6 +32,17 @@ test("every page action validates its required arguments", () => {
   assert.ok(validateCommand({ action: "page.inspect", tabId: 1, query: "save" }));
   assert.ok(validateCommand({ action: "tabs.back", tabId: 1 }));
   assert.ok(!validateCommand({ action: "page.eval", tabId: 1, code: "1" }));
+});
+
+test("commands are ordered per tab and may overlap across tabs", () => {
+  assert.equal(commandLane({ action: "page.click", tabId: 4 }), "tab:4");
+  assert.equal(commandLane({ action: "tabs.close", tabId: 4 }), "tab:4");
+  assert.notEqual(commandLane({ action: "page.click", tabId: 4 }), commandLane({ action: "page.click", tabId: 5 }));
+  assert.equal(commandLane({ action: "tabs.list" }), "global");
+  assert.equal(commandLane({ action: "network.read" }), "network");
+  assert.ok(validateCommand({ action: "tabs.create", url: "https://a.example/", windowId: 3 }));
+  assert.ok(!validateCommand({ action: "tabs.create", url: "https://a.example/", windowId: -1 }));
+  assert.ok(!validateCommand({ action: "tabs.create", url: "https://a.example/", windowId: "3" }));
 });
 
 test("page key helpers agree with the protocol", () => {
