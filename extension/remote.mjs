@@ -1,36 +1,38 @@
-import { COMMAND_MS, KEY_PATTERN, LEASE_MS, relayAddress } from "./protocol.mjs";
-
-function canRetryHeartbeat(error, lastContact) {
-  return (!error.status || error.status >= 500) && performance.now() - lastContact < LEASE_MS;
-}
+import {
+  COMMAND_MS, HANDSHAKE_MS, HEARTBEAT_MS, KEY_PATTERN, MAX_RESULT_BYTES, PAIRING_MS, PEER_TIMEOUT_MS,
+  RELAY_WAIT_MS, relayAddress, validateCommand
+} from "./protocol.mjs";
+import { acceptHandshake, ChannelError, pairingKeys, startHandshake } from "./secure.mjs";
 
 export function newKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+// `secret` is the pairing code. The host side has none yet, so it is optional.
 export function relayConfig(address, secret) {
-  const key = secret.trim();
-  if (!KEY_PATTERN.test(key)) throw new Error("Paste the full 64-character relay key or pairing code.");
   const base = relayAddress(address);
   const url = new URL(base);
-  return { base, key, permission: `${url.protocol}//${url.hostname}/*` };
+  const config = { base, permission: `${url.protocol}//${url.hostname}/*` };
+  if (secret !== undefined) {
+    const key = secret.trim();
+    if (!KEY_PATTERN.test(key)) throw new Error("Paste the full 64-character pairing code.");
+    config.key = key;
+  }
+  return config;
 }
 
-export async function relayCall(config, route, { body, signal, keepalive, timeout = 4000 } = {}) {
+export async function relayCall(config, route, { body, signal, keepalive, timeout = 8000 } = {}) {
   const deadlines = [AbortSignal.timeout(timeout)];
   if (signal) deadlines.push(signal);
-  const headers = { Authorization: `Bearer ${config.key}` };
-  if (config.sessionId) headers["X-Browser-Desk-Session"] = config.sessionId;
-  if (body !== undefined) headers["Content-Type"] = "application/json";
   let response;
   try {
-    response = await fetch(`${config.base}/v1/${route}`, {
-      method: "POST", headers, body: body === undefined ? undefined : JSON.stringify(body),
+    response = await fetch(`${config.base}/v2/${route}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}),
       signal: AbortSignal.any(deadlines), redirect: "error", cache: "no-store",
       credentials: "omit", referrerPolicy: "no-referrer", keepalive
     });
   } catch {
-    throw new Error("The relay could not be reached. Check the address, terminal, and tunnel.");
+    throw new Error("The relay could not be reached. Check its address and that it is running.");
   }
   const value = await response.json().catch(() => null);
   if (response.ok && (!value || typeof value !== "object" || Array.isArray(value))) {
@@ -42,70 +44,228 @@ export async function relayCall(config, route, { body, signal, keepalive, timeou
   return value;
 }
 
-export class ShareSession {
-  #abort = new AbortController();
-  #paired = false;
-  #running = false;
-  #supportsHeartbeat = true;
-  #lastContact;
+const nap = (ms, signal) => new Promise((resolve) => {
+  const timer = setTimeout(resolve, ms);
+  signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+});
 
-  constructor(config, control, onStatus, onEnd) {
-    this.config = { ...config, sessionId: newKey() };
+// One end of an encrypted session: a mailbox on the relay plus an authenticated channel.
+class Link {
+  #abort = new AbortController();
+  #outbox = Promise.resolve();
+  #ack = 0;
+  #beat;
+  channel;
+  heard = performance.now();
+
+  constructor(config, mailbox, side, timing = {}) {
+    this.config = config;
+    this.mailbox = mailbox;
+    this.side = side;
+    this.peer = side === "h" ? "c" : "h";
+    this.peerTimeoutMs = timing.peerTimeoutMs ?? PEER_TIMEOUT_MS;
+    this.heartbeatMs = timing.heartbeatMs ?? HEARTBEAT_MS;
+  }
+
+  get signal() {
+    return this.#abort.signal;
+  }
+
+  get stopped() {
+    return this.#abort.signal.aborted;
+  }
+
+  // Asks the owning session to end; before a session exists the link just stops.
+  fail(message) {
+    if (this.onFail) this.onFail(message);
+    else this.stop();
+  }
+
+  // Waits for new relay messages; an empty list means nothing arrived yet.
+  async receive(wait = RELAY_WAIT_MS, signal = this.signal) {
+    wait = Math.round(wait);
+    const { msgs } = await relayCall(this.config, "recv", {
+      body: { sid: this.mailbox, as: this.side, ack: this.#ack, wait }, signal, timeout: wait + 6000
+    });
+    if (!Array.isArray(msgs)) throw new Error("The relay sent an unexpected reply.");
+    for (const { i } of msgs) if (Number.isSafeInteger(i)) this.#ack = Math.max(this.#ack, i);
+    return msgs.map(({ m }) => m).filter((text) => typeof text === "string");
+  }
+
+  async post(text, signal) {
+    let failure;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await relayCall(this.config, "send", { body: { sid: this.mailbox, to: this.peer, m: text }, signal, timeout: 30000 });
+        return;
+      } catch (error) {
+        failure = error;
+        if (signal?.aborted || (error.status >= 400 && error.status < 500)) break;
+        await nap(300 * (attempt + 1), signal);
+      }
+    }
+    throw failure;
+  }
+
+  // Encrypts and sends in order. A record that cannot be delivered ends the session, because the
+  // peer would otherwise see a gap in the sequence.
+  send(value) {
+    const sent = this.#outbox.then(async () => {
+      if (this.stopped) return;
+      await this.post(await this.channel.seal(value));
+    });
+    this.#outbox = sent.catch(() => {});
+    return sent.catch((error) => {
+      this.fail(error.message);
+      throw error;
+    });
+  }
+
+  // Reads relay messages until the session ends, passing each to `onText`.
+  async pump(onText) {
+    let failures = 0;
+    while (!this.stopped) {
+      try {
+        for (const text of await this.receive()) {
+          try {
+            await onText(text);
+          } catch (error) {
+            if (error instanceof ChannelError) throw error;
+          }
+        }
+        failures = 0;
+      } catch (error) {
+        if (this.stopped) return;
+        if (error instanceof ChannelError) {
+          this.fail(error.message);
+          return;
+        }
+        failures += 1;
+        await nap(Math.min(450 * failures, 3000), this.signal);
+      }
+    }
+  }
+
+  // Heartbeats keep both ends aware that the other is alive, whatever else is running.
+  startHeartbeat(extra) {
+    this.#beat = setInterval(() => {
+      if (this.stopped) return;
+      extra?.();
+      if (!this.channel) return;
+      if (performance.now() - this.heard > this.peerTimeoutMs) {
+        this.fail("The other side stopped responding.");
+        return;
+      }
+      this.send({ t: "hb" }).catch(() => {});
+    }, this.heartbeatMs);
+  }
+
+  // Says goodbye after in-flight records are delivered, so the peer sees no gap in the sequence.
+  // Only the side that owns the mailbox closes it.
+  async farewell({ close = true } = {}) {
+    try {
+      await Promise.race([this.#outbox, nap(2000)]);
+      if (this.channel) await this.post(await this.channel.seal({ t: "bye" }), AbortSignal.timeout(2000));
+    } catch {
+      // The other side will notice the missing heartbeats.
+    }
+    if (close) relayCall(this.config, "close", { body: { sid: this.mailbox }, keepalive: true, timeout: 2000 }).catch(() => {});
+  }
+
+  stop() {
+    if (this.stopped) return false;
+    clearInterval(this.#beat);
+    this.#abort.abort();
+    return true;
+  }
+}
+
+export class ShareSession {
+  #link;
+  #keys;
+  #locked = false;
+  #running = false;
+  #handshakeAt = 0;
+  #pairing;
+
+  constructor(config, control, onStatus, onEnd, timing = {}) {
+    this.config = config;
     this.control = control;
     this.onStatus = onStatus;
     this.onEnd = onEnd;
+    this.timing = timing;
     this.code = newKey();
   }
 
   async start() {
-    await relayCall(this.config, "host/start", { body: { code: this.code }, signal: this.#abort.signal });
-    this.#lastContact = performance.now();
-    this.#poll();
+    this.#keys = await pairingKeys(this.code);
+    this.#link = new Link(this.config, this.#keys.mailbox, "h", this.timing);
+    this.#link.onFail = (message) => this.stop(message);
+    // Fail early when the relay is wrong or down, and create the mailbox.
+    await this.#link.receive(0);
+    this.#pairing = setTimeout(() => {
+      if (!this.#locked) this.stop("The pairing code expired. Start sharing again.");
+    }, this.timing.pairingMs ?? PAIRING_MS);
+    this.#link.startHeartbeat(() => {
+      // A hello that never led to a first authentic message frees the code for another attempt.
+      if (!this.#locked && this.#link.channel && performance.now() - this.#handshakeAt > HANDSHAKE_MS) {
+        this.#link.channel = undefined;
+      }
+    });
+    this.#link.pump((text) => this.#handle(text)).catch(() => {});
   }
 
-  async #poll() {
-    const signal = this.#abort.signal;
-    if (signal.aborted) return;
-    const heartbeat = this.#running;
-    if (heartbeat && !this.#supportsHeartbeat) {
-      setTimeout(() => this.#poll(), 450);
+  async #handle(text) {
+    const link = this.#link;
+    let type;
+    try {
+      type = JSON.parse(text)?.t;
+    } catch {
       return;
     }
-    try {
-      const { next, paired } = await relayCall(this.config, heartbeat ? "host/heartbeat" : "host/poll", { signal });
-      this.#lastContact = performance.now();
-      signal.throwIfAborted();
-      if (paired !== this.#paired) {
-        this.#paired = paired;
-        this.onStatus(paired);
+    if (type === "hello") {
+      if (this.#locked) return;
+      try {
+        const { reply, channel } = await acceptHandshake(this.#keys, text);
+        link.channel = channel;
+        link.heard = this.#handshakeAt = performance.now();
+        await link.post(reply);
+      } catch {
+        // Not from someone who knows the pairing code, or a failed send. Ignore it.
       }
-      if (next) {
-        this.#running = true;
-        this.#run(next);
-      }
-    } catch (error) {
-      if (signal.aborted) return;
-      if (heartbeat && error.status === 404) {
-        this.#supportsHeartbeat = false;
-      } else if (!canRetryHeartbeat(error, this.#lastContact)) {
-        this.stop(error.message);
-        return;
-      }
+      return;
     }
-    if (!signal.aborted) setTimeout(() => this.#poll(), 450);
+    if (type !== "data" || !link.channel) return;
+    const message = await link.channel.open(text);
+    if (!message || typeof message !== "object") return;
+    link.heard = performance.now();
+    if (!this.#locked) {
+      this.#locked = true;
+      clearTimeout(this.#pairing);
+      this.onStatus(true);
+    }
+    if (message.t === "ready") await link.send({ t: "ready" });
+    else if (message.t === "bye") this.stop("The controller disconnected.");
+    else if (message.t === "cmd") this.#run(message);
   }
 
-  async #run(job) {
-    const signal = this.#abort.signal;
-    const watchdog = setTimeout(() => this.stop("Firefox did not finish a browser command. Start sharing again to reconnect."), COMMAND_MS + 1000);
+  async #run({ id, command }) {
+    const link = this.#link;
+    if (typeof id !== "string" || id.length > 64) return;
+    if (this.#running) {
+      link.send({ t: "res", id, error: "A browser command is already running." }).catch(() => {});
+      return;
+    }
+    this.#running = true;
+    const watchdog = setTimeout(() => this.stop("Firefox did not finish a browser command. Start sharing again."), COMMAND_MS + 1000);
     try {
-      const result = await this.control.run(job.command, signal)
-        .then((data) => ({ data }), (error) => ({ error: error.message }));
-      signal.throwIfAborted();
-      await relayCall(this.config, "host/result", { body: { id: job.id, ...result }, signal });
-    } catch (error) {
-      if (!signal.aborted && error.status === 401) this.stop(error.message);
-      // The relay can time out this command without ending the sharing session.
+      let result = await this.control.run(command, link.signal)
+        .then((data) => ({ data }), (error) => ({ error: String(error.message).slice(0, 500) }));
+      if (link.stopped) return;
+      if (JSON.stringify(result).length > MAX_RESULT_BYTES) result = { error: "The browser result exceeded the size limit." };
+      await link.send({ t: "res", id, ...result });
+    } catch {
+      // send() ended the session if the relay stayed unreachable.
     } finally {
       clearTimeout(watchdog);
       this.#running = false;
@@ -113,68 +273,120 @@ export class ShareSession {
   }
 
   stop(message = "Sharing stopped.") {
-    if (this.#abort.signal.aborted) return;
-    this.#abort.abort();
+    const link = this.#link;
+    if (!link || !link.stop()) return;
+    clearTimeout(this.#pairing);
     this.control.network.reset();
-    relayCall(this.config, "host/stop", { keepalive: true }).catch(() => {});
+    link.farewell();
     this.onEnd(message);
   }
 }
 
 export class RemoteSession {
-  #abort = new AbortController();
-  #timer;
-  #lastContact = performance.now();
+  #link;
   #pending = Promise.resolve();
+  #waiting = new Map();
 
-  static async connect(config, onEnd) {
-    const { token } = await relayCall(config, "controller/connect");
-    if (typeof token !== "string" || !KEY_PATTERN.test(token)) throw new Error("The relay returned an invalid session.");
-    return new RemoteSession({ ...config, key: token }, onEnd);
-  }
-
-  constructor(config, onEnd) {
-    this.config = config;
-    this.onEnd = onEnd;
-    this.#timer = setTimeout(() => this.#heartbeat(), 2300);
-  }
-
-  async #heartbeat() {
-    const signal = this.#abort.signal;
-    if (signal.aborted) return;
-    let delay = 2300;
+  // Pairs with a host. `timing` lets tests shorten the waits.
+  static async connect(config, onEnd, timing = {}) {
+    const keys = await pairingKeys(config.key);
+    const link = new Link(config, keys.mailbox, "c", timing);
+    const { hello, finish } = await startHandshake(keys);
+    const until = performance.now() + (timing.handshakeMs ?? HANDSHAKE_MS);
+    const wait = () => Math.max(100, Math.min(2000, until - performance.now()));
+    let confirmed = false;
     try {
-      await relayCall(this.config, "controller/status", { signal });
-      this.#lastContact = performance.now();
-    } catch (error) {
-      if (signal.aborted) return;
-      if (!canRetryHeartbeat(error, this.#lastContact)) {
-        this.stop(error.message);
-        return;
+      await link.post(hello);
+      while (!link.channel && performance.now() < until) {
+        for (const text of await link.receive(wait())) {
+          if (link.channel) break;
+          try {
+            link.channel = await finish(text);
+          } catch {
+            // Not the host's reply to this hello.
+          }
+        }
       }
-      delay = 450;
+      if (!link.channel) {
+        throw new Error("The host did not answer. Check the pairing code, the relay address, and that sharing is still on.");
+      }
+      await link.send({ t: "ready" });
+      while (!confirmed && performance.now() < until) {
+        for (const text of await link.receive(wait())) {
+          const message = await link.channel.open(text);
+          if (message?.t === "ready") confirmed = true;
+        }
+      }
+      if (!confirmed) throw new Error("The host did not confirm the secure channel. Ask it to start sharing again.");
+    } catch (error) {
+      link.stop();
+      link.farewell({ close: false });
+      throw error;
     }
-    if (!signal.aborted) this.#timer = setTimeout(() => this.#heartbeat(), delay);
+    return new RemoteSession(link, onEnd);
+  }
+
+  constructor(link, onEnd) {
+    this.#link = link;
+    this.config = link.config;
+    this.onEnd = onEnd;
+    link.onFail = (message) => this.stop(message);
+    link.heard = performance.now();
+    link.startHeartbeat();
+    link.pump((text) => this.#handle(text)).catch(() => {});
+  }
+
+  async #handle(text) {
+    const link = this.#link;
+    const message = await link.channel.open(text);
+    if (!message || typeof message !== "object") return;
+    link.heard = performance.now();
+    if (message.t === "res") {
+      const waiter = this.#waiting.get(message.id);
+      if (!waiter) return;
+      this.#waiting.delete(message.id);
+      clearTimeout(waiter.timer);
+      if (typeof message.error === "string") waiter.reject(new Error(message.error));
+      else waiter.resolve(message.data);
+    } else if (message.t === "bye") {
+      this.stop("The host ended the session.");
+    }
   }
 
   run(command) {
-    const signal = this.#abort.signal;
-    const result = this.#pending.then(async () => {
-      signal.throwIfAborted();
-      const { data } = await relayCall(this.config, "controller/action", {
-        body: command, signal, timeout: COMMAND_MS + 2000
+    const link = this.#link;
+    const result = this.#pending.then(() => {
+      if (link.stopped) throw new Error("Remote browser disconnected.");
+      if (!validateCommand(command)) throw new Error("Unsupported browser command.");
+      const id = crypto.randomUUID();
+      const answer = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.#waiting.delete(id);
+          reject(new Error("No result arrived. Check the browser before retrying."));
+        }, COMMAND_MS + 4000);
+        this.#waiting.set(id, { resolve, reject, timer });
       });
-      return data;
+      answer.catch(() => {});
+      return link.send({ t: "cmd", id, command }).then(() => answer, (error) => {
+        const waiter = this.#waiting.get(id);
+        if (waiter) clearTimeout(waiter.timer);
+        this.#waiting.delete(id);
+        throw error;
+      });
     });
     this.#pending = result.catch(() => {});
     return result;
   }
 
   stop(message = "Remote browser disconnected.") {
-    if (this.#abort.signal.aborted) return;
-    clearTimeout(this.#timer);
-    this.#abort.abort();
-    relayCall(this.config, "controller/stop", { keepalive: true }).catch(() => {});
+    const link = this.#link;
+    if (!link.stop()) return;
+    for (const [id, waiter] of this.#waiting) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error(message));
+      this.#waiting.delete(id);
+    }
+    link.farewell({ close: false });
     this.onEnd(message);
   }
 }

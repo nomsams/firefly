@@ -2,46 +2,137 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { setTimeout as pause } from "node:timers/promises";
 import { test } from "node:test";
-import { relayCall, RemoteSession, ShareSession } from "../extension/remote.mjs";
+import { newKey, relayCall, RemoteSession, ShareSession } from "../extension/remote.mjs";
 import { createRelay } from "../relay.mjs";
 
-test("keeps a slow command alive and sends the next command in order", async (t) => {
-  const key = "a".repeat(64);
-  const server = createRelay(key, { leaseMs: 3700, commandMs: 8000 }).listen(0, "127.0.0.1");
+const fast = { heartbeatMs: 100, peerTimeoutMs: 700 };
+
+async function startRelay(t) {
+  const server = createRelay().listen(0, "127.0.0.1");
   await once(server, "listening");
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const events = [];
-  const control = {
-    network: { reset() {} },
-    async run({ action }) {
-      events.push(`start ${action}`);
-      if (action === "tabs.list") await pause(4150);
-      events.push(`end ${action}`);
-      return action;
-    }
-  };
-  const host = new ShareSession({ base, key }, control, () => {}, () => {});
-  let controller;
   t.after(() => new Promise((resolve) => {
-    controller?.stop();
-    host.stop();
     server.close(resolve);
     server.closeAllConnections();
   }));
+  return { server, config: { base: `http://127.0.0.1:${server.address().port}` } };
+}
+
+function fakeControl(run) {
+  return { network: { reset() {} }, run };
+}
+
+async function share(t, config, run = async (command) => command.action, timing = fast) {
+  const ends = [];
+  const host = new ShareSession(config, fakeControl(run), () => {}, (message) => ends.push(message), timing);
+  t.after(() => host.stop());
   await host.start();
-  controller = await RemoteSession.connect({ base, key: host.code }, () => {});
+  return { host, ends };
+}
+
+async function join(t, config, code, timing = fast) {
+  const ends = [];
+  const controller = await RemoteSession.connect({ ...config, key: code }, (message) => ends.push(message), timing);
+  t.after(() => controller.stop());
+  return { controller, ends };
+}
+
+test("runs commands in order through the relay and the relay only ever sees ciphertext", async (t) => {
+  const original = globalThis.fetch;
+  const bodies = [];
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    bodies.push(String(init?.body));
+    return original(url, init);
+  });
+  const { config } = await startRelay(t);
+  const events = [];
+  const { host } = await share(t, config, async ({ action }) => {
+    events.push(`start ${action}`);
+    if (action === "tabs.list") await pause(400);
+    events.push(`end ${action}`);
+    return { action, text: "SECRET page text" };
+  });
+  const { controller } = await join(t, config, host.code);
   const results = await Promise.all([
     controller.run({ action: "tabs.list" }),
     controller.run({ action: "tabs.reload", tabId: 1 })
   ]);
-  assert.deepEqual(results, ["tabs.list", "tabs.reload"]);
+  assert.deepEqual(results.map((result) => result.action), ["tabs.list", "tabs.reload"]);
   assert.deepEqual(events, ["start tabs.list", "end tabs.list", "start tabs.reload", "end tabs.reload"]);
+  const wire = bodies.join("\n");
+  assert.ok(bodies.length > 10, "traffic was captured");
+  for (const secret of [host.code, "SECRET", "tabs.list", "tabs.reload", "action"]) {
+    assert.ok(!wire.includes(secret), `the relay saw "${secret}"`);
+  }
+});
+
+test("a host error reaches the controller and an invalid command never leaves it", async (t) => {
+  const { config } = await startRelay(t);
+  const { host } = await share(t, config, async () => { throw new Error("Open an HTTP or HTTPS page first."); });
+  const { controller } = await join(t, config, host.code);
+  await assert.rejects(controller.run({ action: "page.inspect", tabId: 1 }), /Open an HTTP or HTTPS page first/);
+  await assert.rejects(controller.run({ action: "page.evaluate", code: "1" }), /Unsupported browser command/);
+});
+
+test("the pairing code only works for the first controller and not at all when wrong", async (t) => {
+  const { config } = await startRelay(t);
+  const { host } = await share(t, config);
+  const statuses = [];
+  host.onStatus = (paired) => statuses.push(paired);
+  await assert.rejects(
+    RemoteSession.connect({ ...config, key: newKey() }, () => {}, { ...fast, handshakeMs: 700 }),
+    /host did not answer/
+  );
+  const { controller } = await join(t, config, host.code);
+  assert.equal(await controller.run({ action: "tabs.list" }), "tabs.list");
+  await assert.rejects(
+    RemoteSession.connect({ ...config, key: host.code }, () => {}, { ...fast, handshakeMs: 700 }),
+    /host did not answer/
+  );
+  assert.equal(await controller.run({ action: "tabs.list" }), "tabs.list", "the first controller is unaffected");
+  assert.deepEqual(statuses, [true]);
+});
+
+test("either side can end the session and the other finds out", async (t) => {
+  const { config } = await startRelay(t);
+  const first = await share(t, config);
+  const a = await join(t, config, first.host.code);
+  a.controller.stop();
+  await pause(300);
+  assert.deepEqual(first.ends, ["The controller disconnected."]);
+
+  const second = await share(t, config);
+  const b = await join(t, config, second.host.code);
+  second.host.stop("Done sharing.");
+  await pause(300);
+  assert.deepEqual(b.ends, ["The host ended the session."]);
+  await assert.rejects(b.controller.run({ action: "tabs.list" }), /disconnected/);
+});
+
+test("both sides give up when the other stops responding", async (t) => {
+  const { server, config } = await startRelay(t);
+  const hostSide = await share(t, config);
+  const controllerSide = await join(t, config, hostSide.host.code);
+  assert.equal(await controllerSide.controller.run({ action: "tabs.list" }), "tabs.list");
+  await new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections();
+  });
+  await pause(1600);
+  assert.deepEqual(hostSide.ends, ["The other side stopped responding."]);
+  assert.deepEqual(controllerSide.ends, ["The other side stopped responding."]);
+});
+
+test("an unused pairing code expires", async (t) => {
+  const { config } = await startRelay(t);
+  const { ends } = await share(t, config, async () => "x", { ...fast, pairingMs: 200 });
+  await pause(400);
+  assert.deepEqual(ends, ["The pairing code expired. Start sharing again."]);
 });
 
 test("reports a non-relay reply from a reverse proxy instead of claiming success", async (t) => {
   t.mock.method(globalThis, "fetch", async () => new Response("<h1>Proxy homepage</h1>"));
   await assert.rejects(
-    relayCall({ base: "https://relay.example", key: "a".repeat(64) }, "host/start"),
+    relayCall({ base: "https://relay.example" }, "send", { body: {} }),
     /did not return a Browser Desk relay response/
   );
 });

@@ -1,5 +1,10 @@
 export const RELAY_URL = "http://127.0.0.1:8765";
-export const LEASE_MS = 8500;
+export const RELAY_WAIT_MS = 20000;
+export const HEARTBEAT_MS = 3000;
+export const PEER_TIMEOUT_MS = 20000;
+export const PAIRING_MS = 10 * 60 * 1000;
+export const HANDSHAKE_MS = 15000;
+export const MAX_MESSAGE_BYTES = 12 * 1024 * 1024;
 export const COMMAND_MS = 12000;
 export const MAX_RESULT_BYTES = 5 * 1024 * 1024;
 export const KEY_PATTERN = /^[a-f0-9]{64}$/;
@@ -71,12 +76,12 @@ export function validateCommand(command) {
   }
 }
 
+// The relay only carries end-to-end encrypted messages, so plain HTTP is acceptable for any host.
 export function relayAddress(input) {
   const url = new URL(input.trim());
-  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-  if ((url.protocol !== "https:" && !(loopback && url.protocol === "http:")) ||
-      url.pathname !== "/" || url.username || url.password || url.search || url.hash) {
-    throw new Error("Enter an HTTPS origin or a loopback HTTP address.");
+  if (!["http:", "https:"].includes(url.protocol) || url.pathname !== "/" ||
+      url.username || url.password || url.search || url.hash) {
+    throw new Error("Enter the relay's address as http://host:port or https://host.");
   }
   return url.origin;
 }

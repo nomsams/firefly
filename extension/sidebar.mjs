@@ -284,7 +284,7 @@ $("join").addEventListener("submit", (event) => {
     displayNetwork({ tabId: null, entries: [] });
     updateTabs([]);
     $("connected-title").textContent = "Remote Firefox connected";
-    $("connected-description").textContent = "Browser and Network now target the paired window.";
+    $("connected-description").textContent = "Browser and Network now target the paired window. The connection is end-to-end encrypted.";
     navigate("browser");
     await refreshTabs();
   });
@@ -293,7 +293,7 @@ $("join").addEventListener("submit", (event) => {
 $("share").addEventListener("submit", (event) => {
   event.preventDefault();
   operation(async () => {
-    const config = relayConfig($("host-url").value, $("host-key").value);
+    const config = relayConfig($("host-url").value);
     const allowed = await browser.permissions.request({ ...broadAccess, ...sharingConsent });
     if (!allowed) throw new Error("Website access and remote sharing consent are required.");
     access = true;
@@ -303,12 +303,11 @@ $("share").addEventListener("submit", (event) => {
       $("code-label").hidden = paired;
       if (paired) $("code").value = "";
       $("connected-description").textContent = paired
-        ? `Controller connected. HTTP capture is ${shareNetwork ? "allowed" : "off"}.`
+        ? `Controller connected, end-to-end encrypted. HTTP capture is ${shareNetwork ? "allowed" : "off"}.`
         : "Give the pairing code to your controller.";
     }, endConnection);
     await session.start();
     share = session;
-    $("host-key").value = "";
     local.network.reset();
     displayNetwork({ tabId: null, entries: [] });
     clearedPage();
