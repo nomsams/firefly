@@ -4,11 +4,14 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: firefox-addon-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   check:
@@ -22,7 +25,7 @@ jobs:
           node-version: "24"
           package-manager-cache: false
       - run: npm test
-      - run: npx --yes web-ext@10.8.0 lint --source-dir extension
+      - run: npx --yes web-ext@10.8.0 lint --self-hosted --source-dir extension
       - name: Build and verify Firefox packages
         run: |
           set -euo pipefail
@@ -56,11 +59,15 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Publishes a signed release the first time a version number reaches main.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: check
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -69,28 +76,86 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
-      - name: Check release version
+      - name: Check whether this version is already released
+        id: version
         run: |
           version="$(node -p "require('./extension/manifest.json').version")"
-          test "$GITHUB_REF_NAME" = "v$version"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+            echo "v$version is already released. Raise the version in package.json and extension/manifest.json to publish a new build."
+          else
+            echo "released=false" >> "$GITHUB_OUTPUT"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          fi
       - name: Sign the Firefox XPI
+        if: steps.version.outputs.released == 'false'
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
-          test -n "$WEB_EXT_API_KEY" && test -n "$WEB_EXT_API_SECRET"
+          if [ -z "$WEB_EXT_API_KEY" ] || [ -z "$WEB_EXT_API_SECRET" ]; then
+            echo "::error::Add the AMO_JWT_ISSUER and AMO_JWT_SECRET repository secrets (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
           npx --yes web-ext@10.8.0 sign --source-dir extension --artifacts-dir signed --channel unlisted
       - name: Package release files
+        if: steps.version.outputs.released == 'false'
         run: |
+          set -euo pipefail
           mkdir release
           xpifile="$(find signed -maxdepth 1 -name '*.xpi' -print -quit)"
           test -n "$xpifile"
           cp "$xpifile" release/browser-desk.xpi
+          # The signed package must match the committed extension source.
+          check="$(mktemp -d)"
+          unzip -q release/browser-desk.xpi -d "$check"
+          rm -rf "$check/META-INF"
+          mkdir "$check/source"
+          git archive HEAD extension | tar -xf - -C "$check/source"
+          diff -qr "$check/source/extension" "$check" -x source
           zip -q -X release/browser-desk-relay.zip relay.mjs agent.mjs extension/protocol.mjs extension/remote.mjs README.md
           cd release
           sha256sum browser-desk.xpi browser-desk-relay.zip > SHA256SUMS
           sha256sum --check SHA256SUMS
       - name: Publish GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" release/browser-desk.xpi release/browser-desk-relay.zip release/SHA256SUMS --verify-tag --generate-notes
+        if: steps.version.outputs.released == 'false'
+        run: |
+          gh release create "v${{ steps.version.outputs.version }}"             release/browser-desk.xpi release/browser-desk-relay.zip release/SHA256SUMS             --target "$GITHUB_SHA" --title "Browser Desk v${{ steps.version.outputs.version }}" --generate-notes
+
+  pages:
+    # Publishes the one-click install page for the newest release.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Build the install site from the newest release
+        run: |
+          set -euo pipefail
+          tag="$(gh release view --json tagName --jq .tagName)"
+          mkdir -p _release
+          gh release download "$tag" --dir _release --pattern browser-desk.xpi --pattern SHA256SUMS
+          (cd _release && sha256sum --check --ignore-missing SHA256SUMS)
+          node pages/build.mjs "$tag" _release _site
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

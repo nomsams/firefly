@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Install Browser Desk for Firefox</title>
+  <style>
+    :root { color-scheme: light dark; --accent: #0060df; }
+    body { font: 16px/1.55 system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1.25rem; }
+    h1 { font-size: 1.8rem; margin-bottom: .25rem; }
+    .lede { margin-top: 0; opacity: .8; }
+    .install { display: inline-block; margin: 1.25rem 0; padding: .85rem 1.6rem; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; font-size: 1.1rem; text-decoration: none; }
+    .install:hover, .install:focus-visible { filter: brightness(1.12); outline: 2px solid currentColor; outline-offset: 2px; }
+    .note { padding: .75rem 1rem; border-left: 4px solid #d70022; background: rgba(215, 0, 34, .1); display: none; }
+    ol li { margin-bottom: .5rem; }
+    small, code { opacity: .85; }
+    code { word-break: break-all; }
+  </style>
+</head>
+<body>
+  <h1>Browser Desk</h1>
+  <p class="lede">A Firefox sidebar that lets you and your agents inspect and control tabs.</p>
+
+  <p id="not-firefox" class="note" role="alert">Open this page in Firefox on a computer to install Browser Desk. It needs Firefox 146 or later.</p>
+
+  <a class="install" href="browser-desk.xpi">Install in Firefox</a>
+
+  <ol>
+    <li>Click <strong>Install in Firefox</strong>.</li>
+    <li>Click <strong>Add</strong> in the Firefox prompt.</li>
+    <li>Open the puzzle-piece menu and click <strong>Browser Desk</strong>. Click <strong>Allow website access</strong> when you want it to read or control pages.</li>
+  </ol>
+
+  <p><small>If Firefox saves the file instead of asking, open <code>about:addons</code>, click the gear menu, choose <strong>Install Add-on From File</strong>, and select the downloaded file.</small></p>
+  <p><small>Version __VERSION__, signed by Mozilla. It updates itself. SHA-256: <code>__SHA256__</code><br>
+  <a href="__RELEASE_URL__">Release notes</a> · <a href="__REPO_URL__">Source</a></small></p>
+
+  <script>
+    if (!/Firefox\/\d+/.test(navigator.userAgent) || /Android|Mobile/.test(navigator.userAgent)) {
+      document.getElementById("not-firefox").style.display = "block";
+    }
+  </script>
+</body>
+</html>

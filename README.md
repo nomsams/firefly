@@ -5,24 +5,30 @@ Browser Desk is a Firefox desktop sidebar for inspecting and controlling tabs in
 
 ## Install in Firefox
 
-### Install the latest GitHub build
+1. In Firefox desktop (146 or later), open **https://nomsams.github.io/firefly/** and click **Install in Firefox**.
+2. Click **Add** in the Firefox prompt.
+3. Open the puzzle-piece menu in the toolbar and click **Browser Desk**. Click **Allow website access** to inspect pages, click controls, scroll, or take screenshots.
 
-GitHub Actions builds Firefox packages on a GitHub-hosted runner when source code is pushed to `main`.
+The add-on is signed by Mozilla, stays installed after Firefox restarts, and updates itself. If Firefox saves the file instead of asking, open `about:addons`, click the gear menu, choose **Install Add-on From File**, and select the downloaded `browser-desk.xpi`. You can also download it from [GitHub Releases](https://github.com/nomsams/firefly/releases).
 
-1. Sign in to GitHub and open the latest successful **Firefox add-on** run for `main`. [GitHub Actions runs](https://github.com/nomsams/firefly/actions/workflows/firefox.yml?query=branch%3Amain)
-2. Under **Artifacts**, download **firefox-build** and extract `firefox-build.zip`. Leave `browser-desk-unsigned.zip` inside it intact.
-3. In Firefox desktop, open `about:debugging#/runtime/this-firefox` and click **Load Temporary Add-on**. Select the inner `browser-desk-unsigned.zip` from step 2.
-4. Open the puzzle-piece menu in the Firefox toolbar and click **Browser Desk**. Click **Allow website access** to inspect pages, click controls, scroll, or take screenshots.
+### How GitHub publishes it
 
-Firefox removes temporary add-ons when it restarts. [Mozilla's temporary install guide](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+Nothing is built by hand. When a new version number reaches `main`, GitHub Actions runs the tests and Mozilla's linter, has Mozilla sign the add-on, checks the signed package against the committed source, and publishes a GitHub release. It then redeploys the install page and `updates.json`, which installed copies use to update.
 
-### Install a signed release
+To ship a change, raise `version` in both `package.json` and `extension/manifest.json` (they must match) and merge to `main`. A merge without a new version updates the checks only.
 
-1. Download `browser-desk.xpi` from GitHub Releases when a signed release is available. [Firefly releases](https://github.com/nomsams/firefly/releases)
-2. In Firefox, open `about:addons`, click the gear menu, and choose **Install Add-on From File**.
-3. Select `browser-desk.xpi` and click **Add** in the Firefox prompt. Open **Browser Desk** from the toolbar extensions menu.
+One-time setup for a fork or new repository:
 
-The standard Firefox release browser requires a Mozilla-signed XPI for permanent installation. GitHub Pages can serve documentation and download links. [Mozilla's signing guide](https://extensionworkshop.com/documentation/publish/self-distribution/)
+1. Create an add-on developer account at [addons.mozilla.org](https://addons.mozilla.org/developers/) and generate API credentials at `/developers/addon/api/key/`.
+2. Add them under **Settings → Secrets and variables → Actions** as `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`.
+3. Under **Settings → Pages**, set **Source** to **GitHub Actions**.
+4. Keep the add-on ID in `extension/manifest.json` stable, and change `update_url` there to your own Pages address.
+
+[Mozilla's self-distribution guide](https://extensionworkshop.com/documentation/publish/self-distribution/)
+
+### Try an unreleased build
+
+Open the latest **Firefox add-on** run for `main` in [GitHub Actions](https://github.com/nomsams/firefly/actions/workflows/firefox.yml?query=branch%3Amain), download **firefox-build**, and extract it. In Firefox, open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select the inner `browser-desk-unsigned.zip`. Firefox removes temporary add-ons when it restarts.
 
 ## Local browser
 
@@ -76,4 +82,4 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\browser-desk-unsigned.zip
 Get-Content -LiteralPath .\SHA256SUMS
 ```
 
-For permanent installs, add `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` under **Settings → Secrets and variables → Actions**. Push a tag matching the version in `extension/manifest.json`, such as `v0.2.0`. The tag workflow requests Mozilla signing and publishes the signed XPI, relay ZIP, and package checksums to GitHub Releases. Keep the add-on ID stable between releases so Firefox can install updates. [Mozilla's self-distribution instructions](https://extensionworkshop.com/documentation/publish/self-distribution/)
+Signed releases publish `browser-desk.xpi`, `browser-desk-relay.zip` and `SHA256SUMS` to GitHub Releases. See [How GitHub publishes it](#how-github-publishes-it).

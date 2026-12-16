@@ -7,6 +7,7 @@
     "gecko": {
       "id": "browser-desk@local-first.tools",
       "strict_min_version": "146.0",
+      "update_url": "https://nomsams.github.io/firefly/updates.json",
       "data_collection_permissions": {
         "required": ["none"],
         "optional": [
