@@ -75,3 +75,13 @@ a { color: var(--accent); }
 fieldset.windows { border: 0; margin: 0 0 8px; padding: 0; }
 fieldset.windows legend { color: var(--muted); font-size: 12px; padding: 0 0 4px; }
 #window-list { display: grid; gap: 6px; }
+
+select { font: inherit; min-height: 34px; border: 1px solid var(--line); border-radius: 7px; color: var(--text); background: #11171a; padding: 4px 8px; width: 100%; }
+ul.plain, ol.plain { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; }
+ul.plain li { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 7px; padding: 6px; }
+ul.plain li strong { flex: 1 1 100%; overflow-wrap: anywhere; }
+ul.plain li button { min-height: 28px; padding: 2px 8px; }
+ol.log { max-height: 220px; overflow: auto; font-size: 12px; gap: 3px; }
+ol.log li { overflow-wrap: anywhere; }
+ol.log .fail { color: #e5897f; }
+ol.log time { color: var(--muted); margin-right: 6px; }

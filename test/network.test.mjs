@@ -60,3 +60,18 @@ test("forwards the full response chunk before cutting off the text preview", (t)
   assert.equal(stream.disconnect.mock.callCount(), 1);
   assert.equal(capture.stop().entries[0].response.length, 4096);
 });
+
+test("reads can filter by address, limit to the newest and forget what they returned", (t) => {
+  const events = installNetwork(t);
+  const capture = new NetworkCapture();
+  capture.start(7);
+  for (const [id, url] of [["1", "https://a.example/api/one"], ["2", "https://a.example/img.png"], ["3", "https://a.example/api/two"]]) {
+    events.onBeforeRequest.fire({ requestId: id, url, method: "GET", type: "xhr", timeStamp: Number(id) });
+    events.onCompleted.fire({ requestId: id, timeStamp: Number(id) + 1 });
+  }
+  assert.deepEqual(capture.read({ urlContains: "/API/" }).entries.map((entry) => entry.url), ["https://a.example/api/two", "https://a.example/api/one"]);
+  assert.deepEqual(capture.read({ limit: 1 }).entries.map((entry) => entry.url), ["https://a.example/api/two"]);
+  assert.equal(capture.read({ clear: true, limit: 1 }).entries.length, 1);
+  assert.deepEqual(capture.read().entries.map((entry) => entry.url), ["https://a.example/img.png", "https://a.example/api/one"], "only what was returned was forgotten");
+  capture.stop();
+});

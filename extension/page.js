@@ -3,6 +3,8 @@
   globalThis.browserDeskInstalled = true;
 
   const keys = globalThis.browserDeskKeys;
+  const reader = globalThis.browserDeskReader;
+  const dialogs = "dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]";
   const MAX_TARGETS = 200;
   const MAX_SCAN = 30000;
   const selector = "a[href], button, input:not([type=hidden]), select, textarea, summary, " +
@@ -57,6 +59,7 @@
 
   function controlKind(element) {
     if (credentialField(element)) return "sign-in";
+    if (isA(element, "HTMLInputElement") && element.type === "file") return "file";
     if (isA(element, "HTMLSelectElement") && !element.multiple) return "select";
     if (isA(element, "HTMLTextAreaElement") || element.isContentEditable ||
         (isA(element, "HTMLInputElement") && textInputTypes.has(element.type))) return "text";
@@ -69,6 +72,7 @@
     const role = element.getAttribute("role");
     if (role) description.role = role.slice(0, 40);
     if (element.tagName === "A" && typeof element.href === "string") description.href = element.href.slice(0, 200);
+    if (element.closest?.(dialogs)) description.region = "dialog";
     if (typeof element.checked === "boolean") description.checked = element.checked;
     if (kind === "text" && typeof element.value === "string" && element.value) description.value = element.value.slice(0, 80);
     if (kind === "select") {
@@ -79,20 +83,21 @@
   }
 
   // Collects visible controls from the page, open shadow roots and same-origin frames.
-  function collect(root, found, query, scanned, depth = 0) {
+  function collect(root, found, query, scanned, depth = 0, wide = false) {
+    const limit = wide ? 1500 : MAX_TARGETS;
     for (const element of root.querySelectorAll(selector)) {
-      if (found.length >= MAX_TARGETS) return;
-      if (!visible(element) || typeof element.click !== "function" || element.matches(":disabled,[aria-disabled=true]")) continue;
+      if (found.length >= limit) return;
+      if (!(wide ? rendered(element) : visible(element)) || typeof element.click !== "function" || element.matches(":disabled,[aria-disabled=true]")) continue;
       if (query && !label(element).toLowerCase().includes(query)) continue;
       found.push(element);
     }
     if (depth >= 4) return;
     for (const node of root.querySelectorAll("*")) {
-      if (found.length >= MAX_TARGETS || scanned.count++ > MAX_SCAN) return;
-      if (node.shadowRoot) collect(node.shadowRoot, found, query, scanned, depth + 1);
+      if (found.length >= limit || scanned.count++ > MAX_SCAN) return;
+      if (node.shadowRoot) collect(node.shadowRoot, found, query, scanned, depth + 1, wide);
       if (node.contentDocument) {
         try {
-          collect(node.contentDocument, found, query, scanned, depth + 1);
+          collect(node.contentDocument, found, query, scanned, depth + 1, wide);
         } catch {
           // Cross-origin frames cannot be read.
         }
@@ -103,6 +108,7 @@
   function fill(element, value) {
     const kind = controlKind(element);
     if (kind === "sign-in") return { error: "Complete sign-in directly in Firefox." };
+    if (kind === "file") return { error: "Use page.upload for file inputs." };
     if (kind === "click" || element.readOnly) return { error: "This control is read-only or does not accept text." };
     if (kind === "select") {
       const options = Array.from(element.options).filter((option) => !option.matches(":disabled"));
@@ -601,23 +607,279 @@
     return root ? { scrollTop: Math.round(root.scrollTop), scrollHeight: root.scrollHeight, viewportHeight: innerHeight } : {};
   }
 
+  const newSnapshot = () => Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+
   function inspect(message) {
-    snapshot = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+    snapshot = newSnapshot();
     targets = [];
     collect(document, targets, (message.query || "").toLowerCase().trim(), { count: 0 });
+    // An open dialog is where the user's attention is, so its controls come first.
+    const inDialog = (element) => Boolean(element.closest?.(dialogs));
+    targets = [...targets.filter(inDialog), ...targets.filter((element) => !inDialog(element))];
+    const full = (document.body?.innerText || "").trim();
     return {
       snapshot, title: document.title.slice(0, 240), url: location.href,
-      text: (document.body?.innerText || "").trim().slice(0, 6500),
+      text: full.slice(0, 6500),
+      ...(full.length > 6500 ? { textLength: full.length, hint: "The text is cut off; use page.read to read the whole page." } : {}),
       ...pageState(),
       elements: targets.map(describe)
     };
   }
 
+  // ---- Reading mode, finding controls, geometry ------------------------------
+
+  function isRendered(element) {
+    try {
+      return element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    } catch {
+      return true;
+    }
+  }
+
+  function readPage(message) {
+    const root = reader.pickRoot(document);
+    if (!root) return { error: "This page has no readable content." };
+    const result = reader.readText(root, { visible: isRendered, pageUrl: location.href.split("#")[0] });
+    return {
+      title: document.title.slice(0, 240), url: location.href,
+      ...reader.slicePage(result, { offset: message.offset ?? 0, maxChars: message.maxChars ?? 12000, section: message.section })
+    };
+  }
+
+  function contextOf(element) {
+    const region = element.closest?.("dialog, [role=dialog], nav, header, footer, aside, main, form, section, [role=navigation], [role=search], [role=banner]");
+    if (!region) return "";
+    const name = region.getAttribute("aria-label") || region.querySelector?.("h1, h2, h3, legend")?.textContent || "";
+    return [region.getAttribute("role") || region.tagName.toLowerCase(), name.replace(/\s+/g, " ").trim().slice(0, 40)].filter(Boolean).join(": ");
+  }
+
+  function rankItem(element) {
+    return {
+      element, label: label(element), role: element.getAttribute("role") || "", kind: controlKind(element),
+      tag: element.tagName.toLowerCase(), type: (element.type || "").toLowerCase(), name: element.getAttribute("name") || "",
+      placeholder: element.placeholder || "", title: element.title || "",
+      href: element.tagName === "A" && typeof element.href === "string" ? element.href.slice(0, 200) : "",
+      value: controlKind(element) === "text" && typeof element.value === "string" ? element.value.slice(0, 80) : "",
+      context: contextOf(element)
+    };
+  }
+
+  // Looks at every control on the page, not just the ones in view, and ranks them against a description.
+  function findControls(message) {
+    const all = [];
+    collect(document, all, "", { count: 0 }, 0, true);
+    const picked = reader.rank(all.map(rankItem), message.query, message.role, message.limit ?? 20);
+    snapshot = newSnapshot();
+    targets = picked.map((item) => item.element);
+    return {
+      snapshot, url: location.href, scanned: all.length,
+      matches: picked.map((item, index) => ({
+        ...describe(item.element, index), ...(item.context ? { context: item.context } : {}), inViewport: visible(item.element)
+      }))
+    };
+  }
+
+  function metrics(message) {
+    const result = { scrollX: Math.round(scrollX), scrollY: Math.round(scrollY), dpr: devicePixelRatio || 1, innerWidth, innerHeight };
+    if (message.index !== undefined) {
+      const target = message.snapshot === snapshot ? targets[message.index] : undefined;
+      if (!target?.isConnected) return { error: "That element is no longer available. Inspect the page again." };
+      target.scrollIntoView?.({ block: "center", inline: "nearest", behavior: "instant" });
+      const box = target.getBoundingClientRect();
+      const top = topPoint(target, { x: box.left, y: box.top });
+      result.scrollX = Math.round(scrollX);
+      result.scrollY = Math.round(scrollY);
+      result.rect = {
+        x: Math.max(0, Math.round(top.x + scrollX)), y: Math.max(0, Math.round(top.y + scrollY)),
+        width: Math.max(1, Math.round(box.width)), height: Math.max(1, Math.round(box.height))
+      };
+    }
+    return result;
+  }
+
+  // ---- Console capture ---------------------------------------------------------
+
+  const consoleLog = { installed: false, entries: [] };
+
+  function startConsole() {
+    if (consoleLog.installed) return { message: "Console capture is already on." };
+    consoleLog.installed = true;
+    const add = (level, text) => {
+      consoleLog.entries.push({ t: Date.now(), level, text: String(text).slice(0, 500) });
+      if (consoleLog.entries.length > 200) consoleLog.entries.shift();
+    };
+    addEventListener("error", (event) => add("error", `${event.message} (${String(event.filename).slice(-80)}:${event.lineno})`), true);
+    addEventListener("unhandledrejection", (event) => add("error", `Unhandled rejection: ${String(event.reason?.message ?? event.reason)}`), true);
+    addEventListener("securitypolicyviolation", (event) => add("warn", `Blocked by CSP (${event.violatedDirective}): ${String(event.blockedURI).slice(0, 120)}`), true);
+    let consoleHooked = false;
+    try {
+      const page = globalThis.wrappedJSObject;
+      if (page?.console && typeof exportFunction === "function") {
+        for (const level of ["log", "info", "warn", "error", "debug"]) {
+          const original = page.console[level];
+          if (typeof original !== "function") continue;
+          exportFunction(function (...args) {
+            try {
+              add(level, args.map((arg) => typeof arg === "string" ? arg : typeof arg === "object" && arg ? JSON.stringify(arg) : String(arg)).join(" "));
+            } catch {
+              // Never let capture break the page's own logging.
+            }
+            return original.apply(this, args);
+          }, page.console, { defineAs: level });
+        }
+        consoleHooked = true;
+      }
+    } catch {
+      consoleHooked = false;
+    }
+    return {
+      message: consoleHooked ? "Console capture is on from now." : "Console capture is on for page errors only; console.log output cannot be hooked here."
+    };
+  }
+
+  function consoleAction(message) {
+    if (message.action === "console.start") return startConsole();
+    if (!consoleLog.installed) return { error: "Start console capture first with console.start." };
+    if (message.action === "console.stop") {
+      consoleLog.entries = [];
+      return { message: "Console capture stays attached to this page but its buffer is cleared." };
+    }
+    const wanted = (message.contains || "").toLowerCase();
+    let list = consoleLog.entries.filter((entry) => (!message.onlyErrors || entry.level === "error") &&
+      (!wanted || entry.text.toLowerCase().includes(wanted)));
+    list = list.slice(-(message.limit ?? 100));
+    if (message.clear) consoleLog.entries = [];
+    return { entries: list };
+  }
+
+  // ---- Drag, upload, selection --------------------------------------------------
+
+  function dragEvent(type, target, point, dataTransfer, mods) {
+    const win = windowOf(target);
+    const init = {
+      bubbles: true, cancelable: true, composed: true, view: win, clientX: point.x, clientY: point.y, dataTransfer,
+      ctrlKey: !!mods.ctrl, shiftKey: !!mods.shift, altKey: !!mods.alt, metaKey: !!mods.meta
+    };
+    const event = win.DragEvent ? new win.DragEvent(type, init) : new win.MouseEvent(type, init);
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  async function performDrag(fromNode, from, toNode, to, mods) {
+    const html5 = Boolean(fromNode.closest?.("[draggable=true]")) ||
+      (fromNode.tagName === "IMG" || fromNode.closest?.("a[href]")) && fromNode.getAttribute("draggable") !== "false";
+    const steps = keys.pathPoints(from, to, 8);
+    const win = windowOf(fromNode);
+    const grab = { button: 0, buttons: 1, detail: 1, mods };
+    pointerEvent("pointerdown", fromNode, from, grab);
+    const mouseDown = pointerEvent("mousedown", fromNode, from, grab);
+    if (!mouseDown.defaultPrevented) fromNode.closest?.(focusable)?.focus?.({ preventScroll: true });
+    pulse();
+    await sleep(60);
+    if (html5 && win.DataTransfer) {
+      const transfer = new win.DataTransfer();
+      const start = dragEvent("dragstart", fromNode, from, transfer, mods);
+      if (start.defaultPrevented) return { error: "The page cancelled the drag." };
+      let accepted = false;
+      let over = fromNode;
+      for (const step of steps) {
+        const under = scopeOf(toNode).elementFromPoint(step.x, step.y) ?? toNode;
+        dragEvent("drag", fromNode, step, transfer, mods);
+        if (under !== over) {
+          dragEvent("dragleave", over, step, transfer, mods);
+          dragEvent("dragenter", under, step, transfer, mods);
+          over = under;
+        }
+        accepted = dragEvent("dragover", under, step, transfer, mods).defaultPrevented;
+        await sleep(20);
+      }
+      if (accepted) dragEvent("drop", over, to, transfer, mods);
+      else dragEvent("dragleave", over, to, transfer, mods);
+      dragEvent("dragend", fromNode, to, transfer, mods);
+      return { message: accepted ? "Dragged and dropped." : "Dragged, but the target did not accept the drop." };
+    }
+    for (const step of steps) {
+      const under = scopeOf(toNode).elementFromPoint(step.x, step.y) ?? toNode;
+      pointerEvent("pointermove", under, step, { buttons: 1, mods });
+      pointerEvent("mousemove", under, step, { buttons: 1, mods });
+      await sleep(20);
+    }
+    pointerEvent("pointerup", toNode, to, { button: 0, buttons: 0, detail: 1, mods });
+    pointerEvent("mouseup", toNode, to, { button: 0, buttons: 0, detail: 1, mods });
+    return { message: "Dragged." };
+  }
+
+  async function dragAction(message) {
+    const mods = modifiers(message.modifiers);
+    if (message.index === undefined) {
+      const fromNode = document.elementFromPoint(message.x, message.y);
+      const toNode = document.elementFromPoint(message.toX, message.toY);
+      if (!fromNode || !toNode) return { error: "Nothing is at the start or end position in the visible page." };
+      await travel({ x: message.x, y: message.y }, fromNode, fromNode, mods);
+      return performDrag(fromNode, { x: message.x, y: message.y }, toNode, { x: message.toX, y: message.toY }, mods);
+    }
+    const source = targets[message.index];
+    const arrival = await approach(source, mods);
+    if (arrival.error) return arrival;
+    if (message.toIndex === undefined) {
+      const toNode = document.elementFromPoint(message.toX, message.toY);
+      if (!toNode) return { error: "Nothing is at the end position in the visible page." };
+      return performDrag(arrival.node, arrival.point, toNode, { x: message.toX, y: message.toY }, mods);
+    }
+    const destination = targets[message.toIndex];
+    if (!destination?.isConnected || !visible(destination)) {
+      return { error: "The destination is not in view. Scroll so both controls are visible, then inspect again." };
+    }
+    const box = destination.getBoundingClientRect();
+    const point = { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+    const toNode = scopeOf(destination).elementFromPoint(point.x, point.y) ?? destination;
+    return performDrag(arrival.node, arrival.point, toNode, point, mods);
+  }
+
+  function selectText(element) {
+    if (credentialField(element)) return { error: "Complete sign-in directly in Firefox." };
+    if (typeof element.select === "function" && textControl(element)) element.select();
+    else windowOf(element).getSelection?.()?.selectAllChildren(element);
+    return { message: "Selected the text." };
+  }
+
+  function decode(data) {
+    const binary = atob(data);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  }
+
+  function fileInputFor(element) {
+    if (isA(element, "HTMLInputElement") && element.type === "file") return element;
+    const label = element.closest?.("label");
+    if (label?.control?.type === "file") return label.control;
+    for (let parent = element, depth = 0; parent && depth < 4; parent = parent.parentElement, depth += 1) {
+      const inputs = parent.querySelectorAll?.("input[type=file]") ?? [];
+      if (inputs.length === 1) return inputs[0];
+    }
+    return undefined;
+  }
+
+  function uploadFiles(element, files) {
+    const input = fileInputFor(element);
+    if (!input || input.disabled) return { error: "This control is not a file input, and no single file input is next to it." };
+    if (files.length > 1 && !input.multiple) return { error: "This file input accepts one file." };
+    const win = windowOf(input);
+    const transfer = new win.DataTransfer();
+    for (const file of files) transfer.items.add(new win.File([decode(file.data)], file.name, { type: file.type || "application/octet-stream" }));
+    input.files = transfer.files;
+    input.dispatchEvent(new win.Event("input", { bubbles: true, composed: true }));
+    input.dispatchEvent(new win.Event("change", { bubbles: true }));
+    return { message: `Attached ${files.length} file${files.length === 1 ? "" : "s"}: ${files.map((file) => file.name).join(", ")}.` };
+  }
+
   const refActions = {
-    "page.click": (target) => pointerAction(target, "click"),
-    "page.dblclick": (target) => pointerAction(target, "dblclick"),
-    "page.rightclick": (target) => pointerAction(target, "rightclick"),
-    "page.hover": (target) => pointerAction(target, "hover"),
+    "page.click": (target, mods) => pointerAction(target, "click", mods),
+    "page.dblclick": (target, mods) => pointerAction(target, "dblclick", mods),
+    "page.rightclick": (target, mods) => pointerAction(target, "rightclick", mods),
+    "page.hover": (target, mods) => pointerAction(target, "hover", mods),
+    "page.selectText": async (target) => selectText(target),
     "page.scrollTo": async (target) => {
       target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
       return { message: "Scrolled the control into view." };
@@ -627,15 +889,25 @@
   async function handle(message) {
     const { action } = message;
     if (action === "page.inspect") return inspect(message);
-    if (action in refActions || action === "page.fill" || (action === "page.type" && message.index !== undefined)) {
+    if (action === "page.read") return readPage(message);
+    if (action === "page.find") return findControls(message);
+    if (action === "page.metrics") return metrics(message);
+    if (action.startsWith("console.")) return consoleAction(message);
+    if (action === "page.drag" && message.index !== undefined &&
+        (message.snapshot !== snapshot || !targets[message.index]?.isConnected || !rendered(targets[message.index]))) {
+      return { error: "That element is no longer available. Inspect the page again." };
+    }
+    if (action === "page.drag") return dragAction(message);
+    if (action in refActions || action === "page.fill" || action === "page.upload" || (action === "page.type" && message.index !== undefined)) {
       const target = targets[message.index];
       if (message.snapshot !== snapshot || !target?.isConnected || !rendered(target) ||
           target.matches(":disabled,[aria-disabled=true]")) {
         return { error: "That element is no longer available. Inspect the page again." };
       }
       if (action === "page.fill") return fill(target, message.value);
+      if (action === "page.upload") return uploadFiles(target, message.files);
       if (action === "page.type") return typeInto(target, message.text, message.clear);
-      return refActions[action](target);
+      return refActions[action](target, modifiers(message.modifiers));
     }
     if (action === "page.type") return typeInto(undefined, message.text, message.clear);
     if (action === "page.key") return pressKey(message.key, message.modifiers);

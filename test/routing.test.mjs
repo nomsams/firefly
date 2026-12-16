@@ -59,5 +59,48 @@ test("the config can name sites and browsers but never hold secrets", () => {
   ]) assert.throws(() => parseConfig(JSON.stringify(bad)), /Browser Desk config/, JSON.stringify(bad));
   assert.throws(() => parseConfig("{nope"), /not valid JSON/);
   assert.throws(() => parseConfig(JSON.stringify({ rules: [{ hosts: ["github.com"], use: "x", password: "p" }] })), /cannot hold passwords/);
-  assert.deepEqual(parseConfig("{}"), { mode: "enforce", rules: [], accounts: [] });
+  assert.deepEqual(parseConfig("{}"), { mode: "enforce", rules: [], accounts: [], uploads: [] });
+});
+
+import { mkdirSync, mkdtempSync as makeTemp, rmSync as removeTree, symlinkSync, writeFileSync as writeText } from "node:fs";
+import { tmpdir as osTmp } from "node:os";
+import { join as joinPath } from "node:path";
+import { readUploads } from "../routing.mjs";
+
+test("uploads only come from the folders the user listed", (t) => {
+  const root = makeTemp(joinPath(osTmp(), "bd-up-"));
+  t.after(() => removeTree(root, { recursive: true, force: true }));
+  const allowed = joinPath(root, "allowed");
+  const other = joinPath(root, "other");
+  mkdirSync(allowed);
+  mkdirSync(other);
+  writeText(joinPath(allowed, "note.txt"), "hello");
+  writeText(joinPath(allowed, "pic.PNG"), "png");
+  writeText(joinPath(other, "secret.txt"), "no");
+  const config = { uploads: [allowed] };
+  const files = readUploads([joinPath(allowed, "note.txt"), joinPath(allowed, "pic.PNG")], config);
+  assert.deepEqual(files.map(({ name, type, data }) => [name, type, Buffer.from(data, "base64").toString()]),
+    [["note.txt", "text/plain", "hello"], ["pic.PNG", "image/png", "png"]]);
+  assert.throws(() => readUploads([joinPath(other, "secret.txt")], config), /outside the folders/);
+  assert.throws(() => readUploads([joinPath(allowed, "..", "other", "secret.txt")], config), /outside the folders/);
+  assert.throws(() => readUploads([joinPath(allowed, "missing.txt")], config), /does not exist/);
+  assert.throws(() => readUploads([allowed], config), /outside the folders|not a file/, "the folder itself is not a file");
+  assert.throws(() => readUploads(["relative.txt"], config), /absolute/);
+  assert.throws(() => readUploads([], config), /1-5/);
+  assert.throws(() => readUploads([joinPath(allowed, "note.txt")], { uploads: [] }), /uploads are off/i);
+  try {
+    symlinkSync(joinPath(other, "secret.txt"), joinPath(allowed, "link.txt"));
+    assert.throws(() => readUploads([joinPath(allowed, "link.txt")], config), /outside the folders/, "a link cannot lead out of the folder");
+  } catch (error) {
+    if (error.code !== "EPERM") throw error;
+  }
+  writeText(joinPath(allowed, "big.bin"), Buffer.alloc(4 * 1024 * 1024));
+  assert.throws(() => readUploads([joinPath(allowed, "big.bin")], config), /limited to/);
+});
+
+test("a file whose name starts with two dots is still inside its folder", (t) => {
+  const root = makeTemp(joinPath(osTmp(), "bd-dots-"));
+  t.after(() => removeTree(root, { recursive: true, force: true }));
+  writeText(joinPath(root, "..notes.txt"), "dots");
+  assert.equal(readUploads([joinPath(root, "..notes.txt")], { uploads: [root] })[0].name, "..notes.txt");
 });

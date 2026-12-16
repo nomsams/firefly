@@ -185,14 +185,19 @@ export class NetworkCapture {
     disconnectReady(stream);
   }
 
-  read() {
-    return {
-      tabId: this.#tabId ?? null,
-      entries: [...this.#entries.values()].reverse().map(({ rawBody, requestId, textResponse, ...entry }) => {
+  // Optional filters: urlContains matches part of the address, limit keeps the newest few, clear forgets what was returned.
+  read({ urlContains, limit, clear } = {}) {
+    const wanted = urlContains?.toLowerCase();
+    let entries = [...this.#entries.values()].reverse()
+      .filter((entry) => !wanted || entry.url.toLowerCase().includes(wanted))
+      .map(({ rawBody, requestId, textResponse, ...entry }) => {
         if (textResponse !== true) delete entry.response;
         return entry;
-      })
-    };
+      });
+    if (limit) entries = entries.slice(0, limit);
+    const result = { tabId: this.#tabId ?? null, entries };
+    if (clear) for (const entry of entries) this.#entries.delete(entry.id);
+    return result;
   }
 
   stop() {

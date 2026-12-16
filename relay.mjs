@@ -175,6 +175,9 @@ export function createRelay({ roomIdleMs = ROOM_IDLE_MS, maxRooms = MAX_ROOMS } 
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // A bad request must never take the relay down for everyone else.
+  process.on("uncaughtException", (error) => console.error(`Relay: unexpected error: ${error?.stack || error}`));
+  process.on("unhandledRejection", (reason) => console.error(`Relay: unhandled rejection: ${reason?.stack || reason}`));
   const port = Number(process.env.BROWSER_DESK_PORT || 8765);
   const host = process.env.BROWSER_DESK_HOST || "127.0.0.1";
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Choose a valid relay port.");

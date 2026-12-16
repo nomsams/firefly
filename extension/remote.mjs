@@ -1,10 +1,8 @@
 import {
-  COMMAND_MS, commandLane, HANDSHAKE_MS, HEARTBEAT_MS, KEY_PATTERN, MAX_PARALLEL, MAX_RESULT_BYTES, PAIRING_MS,
+  commandBudget, commandLane, HANDSHAKE_MS, HEARTBEAT_MS, KEY_PATTERN, MAX_PARALLEL, MAX_RESULT_BYTES, PAIRING_MS,
   PEER_TIMEOUT_MS, RELAY_WAIT_MS, relayAddress, validateCommand
 } from "./protocol.mjs";
 
-// A screenshot may have to wait for running commands and bring its tab to the front.
-const commandBudget = (command) => command?.action === "page.screenshot" ? COMMAND_MS * 2 : COMMAND_MS;
 import { acceptHandshake, ChannelError, CodeUsedError, pairingKeys, refuseHandshake, startHandshake } from "./secure.mjs";
 
 export function newKey() {

@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { webUrl } from "./extension/protocol.mjs";
+import { readFileSync as readBytes, realpathSync, statSync } from "node:fs";
+import { basename, extname, isAbsolute, relative, sep } from "node:path";
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, webUrl } from "./extension/protocol.mjs";
 
 // Which paired Firefox should handle which website. The file holds no secrets:
 // it names sites, browsers and (optionally) a plain label of the signed-in account.
@@ -42,7 +43,7 @@ export function parseConfig(source) {
     fail("the file is not valid JSON.");
   }
   object(data, "the file");
-  onlyKeys(data, new Set(["mode", "rules", "accounts"]), "the file");
+  onlyKeys(data, new Set(["mode", "rules", "accounts", "uploads"]), "the file");
   const mode = data.mode ?? "enforce";
   if (mode !== "enforce" && mode !== "warn") fail('"mode" must be "enforce" or "warn".');
   const rawRules = data.rules ?? [];
@@ -71,17 +72,26 @@ export function parseConfig(source) {
       note: raw.note === undefined ? undefined : short(raw.note, `${where}.note`)
     };
   });
-  return { mode, rules, accounts };
+  const rawUploads = data.uploads ?? [];
+  if (!Array.isArray(rawUploads) || rawUploads.length > 20) fail('"uploads" must list at most 20 folders.');
+  const uploads = rawUploads.map((folder, index) => {
+    const where = `uploads[${index}]`;
+    const path = short(folder, where, 300);
+    if (!isAbsolute(path) && !/^[A-Za-z]:[\\/]/.test(path)) fail(`${where} must be an absolute folder path.`);
+    if (path.split(/[\\/]+/).includes("..")) fail(`${where} must not contain "..".`);
+    return path;
+  });
+  return { mode, rules, accounts, uploads };
 }
 
-export const emptyConfig = () => ({ mode: "enforce", rules: [], accounts: [] });
+export const emptyConfig = () => ({ mode: "enforce", rules: [], accounts: [], uploads: [] });
 
 // A missing file means "no rules". A broken file is reported, never silently ignored.
 export function loadConfig(path) {
   if (!path) return { config: emptyConfig() };
   let source;
   try {
-    source = readFileSync(path, "utf8");
+    source = readBytes(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return { config: emptyConfig() };
     return { config: emptyConfig(), error: `Browser Desk config could not be read: ${error.message}` };
@@ -146,6 +156,50 @@ export function annotateResult(command, label, result, config) {
     return { ...item, rule: `${route.pattern} belongs in the "${route.use}" browser` };
   };
   if (command.action === "tabs.list" && Array.isArray(result)) return result.map(flag);
-  if (command.action === "page.inspect" && result && typeof result === "object") return flag(result);
+  if ((command.action === "page.inspect" || command.action === "page.read") && result && typeof result === "object") return flag(result);
   return result;
+}
+
+const mimeTypes = {
+  ".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json", ".html": "text/html",
+  ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+  ".webp": "image/webp", ".svg": "image/svg+xml", ".zip": "application/zip", ".xml": "application/xml"
+};
+
+// Reads files for page.upload, but only from folders the user listed in the config.
+export function readUploads(paths, config) {
+  if (!Array.isArray(paths) || !paths.length || paths.length > MAX_UPLOAD_FILES) {
+    throw new Error(`Give 1-${MAX_UPLOAD_FILES} file paths in "paths".`);
+  }
+  if (!config.uploads?.length) {
+    throw new Error('File uploads are off. The user can allow a folder by adding it under "uploads" in the Browser Desk config file.');
+  }
+  const folders = config.uploads.flatMap((folder) => {
+    try {
+      return [realpathSync.native(folder)];
+    } catch {
+      return [];
+    }
+  });
+  let total = 0;
+  return paths.map((path) => {
+    if (typeof path !== "string" || !isAbsolute(path)) throw new Error("Upload paths must be absolute.");
+    let real;
+    try {
+      real = realpathSync.native(path);
+    } catch {
+      throw new Error(`The file ${basename(path)} does not exist.`);
+    }
+    const inside = folders.some((folder) => {
+      const from = relative(folder, real);
+      return from !== "" && from !== ".." && !from.startsWith(`..${sep}`) && !isAbsolute(from);
+    });
+    if (!inside) throw new Error(`${basename(path)} is outside the folders allowed for uploads.`);
+    const info = statSync(real);
+    if (!info.isFile()) throw new Error(`${basename(path)} is not a file.`);
+    total += info.size;
+    if (total > MAX_UPLOAD_BYTES * 0.9) throw new Error(`Uploads are limited to ${Math.round(MAX_UPLOAD_BYTES / 1048576)} MB in total.`);
+    const name = basename(real);
+    return { name, type: mimeTypes[extname(name).toLowerCase()] || "application/octet-stream", data: readBytes(real).toString("base64") };
+  });
 }

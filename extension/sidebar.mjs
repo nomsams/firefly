@@ -23,8 +23,16 @@ let pageRevision = 0;
 let recording = null;
 let lastNetwork = "";
 let refreshTimer;
+let shareControl;
+let shareRenderTimer;
+const SITES_KEY = "browser-desk-allowed-sites";
 
 $("host-url").value = RELAY_URL;
+try {
+  $("allowed-sites").value = localStorage.getItem(SITES_KEY) ?? "";
+} catch {
+  // Storage can be unavailable; the field simply starts empty.
+}
 $("join-url").value = RELAY_URL;
 
 function node(tag, value) {
@@ -243,9 +251,78 @@ function displayNetwork(result) {
   $("requests").replaceChildren(...entries);
 }
 
+// Shows what the controller is waiting for and what it has done, for the person sharing.
+function renderShareTools() {
+  try {
+    drawShareTools();
+  } catch (error) {
+    console.error("Browser Desk: could not draw the sharing panel", error);
+  }
+}
+
+function drawShareTools() {
+  const control = shareControl;
+  $("share-tools").hidden = !control;
+  if (!control) return;
+  const pending = control.pendingSites();
+  $("approvals").hidden = !pending.length;
+  $("pending-list").replaceChildren(...pending.map(({ host }) => {
+    const row = node("li");
+    row.append(node("strong", host));
+    for (const [text, ms] of [["Allow 1 hour", 3600000], ["Allow 24 hours", 86400000], ["Allow this session", Infinity]]) {
+      const button = node("button", text);
+      button.type = "button";
+      button.addEventListener("click", () => control.approve(host, ms));
+      row.append(button);
+    }
+    const deny = node("button", "Deny");
+    deny.type = "button";
+    deny.addEventListener("click", () => control.deny(host));
+    row.append(deny);
+    return row;
+  }));
+  const approved = control.approvedSites();
+  $("approved").hidden = !approved.length;
+  $("approved-list").replaceChildren(...approved.map(({ host, until }) => {
+    const row = node("li");
+    row.append(node("strong", host), node("span", until === Infinity ? "until this session ends" : `until ${new Date(until).toLocaleTimeString()}`));
+    const revoke = node("button", "Revoke");
+    revoke.type = "button";
+    revoke.addEventListener("click", () => control.revoke(host));
+    row.append(revoke);
+    return row;
+  }));
+  $("pause").textContent = control.paused ? "Resume control" : "Pause control";
+  $("handover").hidden = control.tabScope !== "own";
+  $("activity-log").replaceChildren(...[...control.activity].reverse().slice(0, 40).map((entry) => {
+    const row = node("li");
+    if (!entry.ok) row.className = "fail";
+    const time = node("time", new Date(entry.at).toLocaleTimeString());
+    const text = [entry.action, entry.summary || entry.detail, entry.ok ? "" : `failed: ${entry.error}`].filter(Boolean).join(" · ");
+    row.append(time, document.createTextNode(text));
+    return row;
+  }));
+}
+
+// Approvals expire on their own, so the list is refreshed while sharing.
+setInterval(() => { if (shareControl) renderShareTools(); }, 15000);
+
+function scheduleShareRender() {
+  clearTimeout(shareRenderTimer);
+  shareRenderTimer = setTimeout(renderShareTools, 80);
+}
+
+// Sites can be written as names or addresses; keep only plain host names.
+function parseSites(value) {
+  return value.split(/[\s,;]+/).map((site) => site.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/[/:?#].*$/, ""))
+    .filter((site) => /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(site) && (site.includes(".") || site === "localhost")).slice(0, 50);
+}
+
 function endConnection(message) {
   remote = undefined;
   share = undefined;
+  shareControl = undefined;
+  renderShareTools();
   $("code").value = "";
   $("code-label").hidden = true;
   updateTabs([]);
@@ -322,20 +399,33 @@ $("share").addEventListener("submit", (event) => {
     if (!allowed) throw new Error("Website access and remote sharing consent are required.");
     access = true;
     const shareNetwork = $("share-network").checked;
+    const siteMode = $("site-mode").value;
+    const tabScope = $("tab-scope").value;
+    const allowUploads = $("share-uploads").checked;
+    const allowedSites = parseSites($("allowed-sites").value);
+    try {
+      localStorage.setItem(SITES_KEY, allowedSites.join(", "));
+    } catch {
+      // Not remembering the list is better than not sharing.
+    }
     const chosen = [...$("window-list").querySelectorAll("input:checked")].map((box) => Number(box.value));
     if (!chosen.length) throw new Error("Choose at least one window to share.");
     chosen.sort((a, b) => Number(b === windowId) - Number(a === windowId));
-    const control = new BrowserControl(chosen, { remote: true, shareNetwork });
+    const control = new BrowserControl(chosen, {
+      remote: true, shareNetwork, allowUploads, siteMode, tabScope, allowedSites, onChange: scheduleShareRender
+    });
     const windowCount = `${chosen.length} window${chosen.length === 1 ? "" : "s"}`;
     const session = new ShareSession(config, control, (paired) => {
       $("code-label").hidden = paired;
       if (paired) $("code").value = "";
       $("connected-description").textContent = paired
-        ? `Controller connected, end-to-end encrypted. Sharing ${windowCount}. HTTP capture is ${shareNetwork ? "allowed" : "off"}.`
+        ? `Controller connected, end-to-end encrypted. Sharing ${windowCount}. ${siteMode === "ask" ? "New sites need your approval." : "Any website is allowed."} HTTP and console capture is ${shareNetwork ? "allowed" : "off"}; uploads are ${allowUploads ? "allowed" : "off"}.`
         : "Give the pairing code to your controller.";
     }, endConnection);
     await session.start();
     share = session;
+    shareControl = control;
+    renderShareTools();
     local.network.reset();
     displayNetwork({ tabId: null, entries: [] });
     clearedPage();
@@ -348,6 +438,13 @@ $("share").addEventListener("submit", (event) => {
 });
 
 $("disconnect").addEventListener("click", () => (share || remote)?.stop());
+$("pause").addEventListener("click", () => shareControl?.setPaused(!shareControl.paused));
+$("handover").addEventListener("click", () => operation(async () => {
+  const [active] = await browser.tabs.query({ active: true, windowId });
+  if (!active || !shareControl) throw new Error("There is no active tab to hand over.");
+  shareControl.handOver(active.id);
+  status("This tab is now available to the controller.");
+}));
 $("code").addEventListener("focus", () => $("code").select());
 addEventListener("pagehide", () => {
   (share || remote)?.stop();

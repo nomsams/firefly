@@ -80,6 +80,22 @@
         <label id="code-label" hidden>Pairing code
           <input id="code" readonly autocomplete="off" spellcheck="false">
         </label>
+        <div id="share-tools" hidden>
+          <div id="approvals" hidden>
+            <h3>Waiting for your approval</h3>
+            <ul id="pending-list" class="plain"></ul>
+          </div>
+          <div id="approved" hidden>
+            <h3>Approved sites</h3>
+            <ul id="approved-list" class="plain"></ul>
+          </div>
+          <div class="row">
+            <button id="pause" type="button">Pause control</button>
+            <button id="handover" type="button">Hand over active tab</button>
+          </div>
+          <h3>Activity</h3>
+          <ol id="activity-log" class="plain log"></ol>
+        </div>
         <button id="disconnect" type="button">End session</button>
       </div>
       <div id="pairing">
@@ -110,9 +126,28 @@
               <legend>Windows to share</legend>
               <div id="window-list"></div>
             </fieldset>
+            <label>Websites the controller may use
+              <select id="site-mode">
+                <option value="ask">Only sites I approve (asks the first time)</option>
+                <option value="any">Any website</option>
+              </select>
+            </label>
+            <label>Always allowed sites
+              <input id="allowed-sites" placeholder="github.com, supabase.com" autocomplete="off" spellcheck="false" maxlength="600">
+            </label>
+            <label>Tabs the controller can use
+              <select id="tab-scope">
+                <option value="window">All tabs in the chosen windows</option>
+                <option value="own">Only tabs it opens and tabs I hand over</option>
+              </select>
+            </label>
             <label class="check">
               <input id="share-network" type="checkbox">
-              Allow the controller to record HTTP traffic and view payloads
+              Allow the controller to record HTTP traffic and read console output
+            </label>
+            <label class="check">
+              <input id="share-uploads" type="checkbox">
+              Allow the controller to attach files to pages
             </label>
             <button type="submit" class="primary">Start sharing</button>
           </form>

@@ -106,10 +106,31 @@ To say which site belongs in which browser, copy `browser-desk.config.example.js
 
 - **Tabs:** list, open, navigate, switch, close, reload, go back and forward.
 - **Many tabs and windows:** every action takes a tab id, so the agent can work in any tab of the shared windows without switching to it. Commands for different tabs run at the same time (up to 6); commands for one tab run in order. Clicks, key presses and typing report any tabs they opened as `newTabs`. A screenshot of a background tab briefly brings it forward and then restores the tab you were on.
-- **Read:** page text and up to 200 visible controls (including open shadow DOM and same-origin frames), optionally filtered with `query`; screenshots; opt-in network capture.
+- **Reading mode:** `page.read` returns the page's main content as compact text (headings, links, lists, tables and code; menus, footers, banners and hidden elements removed) plus an outline of its headings. It comes one page at a time (`maxChars`, default 12000): continue at `nextOffset`, or jump with `section` to a heading. This is much cheaper than sending HTML or a full control list.
+- **Finding controls:** `page.find` ranks every control on the whole page against a description such as "save button" and returns a snapshot you can click straight away. `page.inspect` lists up to 200 visible controls (including open shadow DOM and same-origin frames), optionally filtered with `query`, and puts controls inside an open dialog first.
+- **Screenshots:** `scale`, `quality`, a `region` of the visible page, or one inspected control (`index` + `snapshot`) keep images small.
+- **Network and console:** opt-in. `network.read` filters by `urlContains` and `limit`; `console.start` / `console.read` / `console.stop` capture a tab's `console` output and errors from the moment capture starts (filter with `contains`, `onlyErrors`), and `clear` forgets what was returned. Both need the host to tick the HTTP and console box when sharing.
+- **Batches:** `firefox_batch` runs up to 20 read and act steps in one round trip, in order, stopping at the first error (or continuing with `continueOnError`). Every step is checked, routing rules included, before any step runs. Screenshots come back as images.
 - **Pointer:** `page.click`, `page.dblclick`, `page.rightclick` and `page.hover` scroll the control into view, move a visible blue cursor to it and send the full pointer and mouse event sequence a real mouse sends (over, enter, move, down, up, click). If another element covers the control, the agent gets an error naming it. `page.clickAt` clicks viewport coordinates for canvases and maps.
 - **Keyboard:** `page.type` types into a field with key events (`clear` replaces the contents), `page.key` presses Enter, Tab, Escape, arrows, Home/End, PageUp/PageDown, Backspace/Delete or any character, with Ctrl/Shift/Alt/Meta. `page.fill` sets a whole field or select at once.
+- **Drag, select and upload:** `page.drag` moves from a control or a point to another control or point (native drag and drop for draggable items, pointer events otherwise), `page.selectText` selects a control's text, `page.upload` attaches files to a file input. Clicks, keys and drags take `modifiers` such as `ctrl`.
 - **Scroll and wait:** `page.scroll` by page or by pixels in any direction, `page.scrollTo` a control, `page.wait` for text to appear or disappear.
+
+### Staying in control of what the agent touches
+
+The host sidebar (Connection) shows and enforces all of this while a session is shared:
+
+- **Site approvals.** By default the controller may only use sites you approve. The first command for a new site is refused with a note and the site appears in the sidebar with *Allow 1 hour*, *Allow 24 hours*, *Allow this session* and *Deny*; the agent tells you and retries once you have answered. Sites you list under "Always allowed sites" (comma separated, covers subdomains) never ask. Tabs on unapproved sites are hidden from `tabs.list`, and a pop-up opened on an unapproved site is reported without its address. Choose "Any website" to turn this off. Approved sites can be revoked at any time.
+- **Tab scope.** Share every tab in the chosen windows, or only tabs the controller opens plus tabs you hand over with *Hand over active tab*.
+- **Pause control** refuses every command until you resume, without ending the session.
+- **Activity log.** The last 40 actions with the agent's own one-line `summary`. Typed text is never copied into the log, only its length.
+- **File uploads** are off unless you tick the box, and even then the agent can only send files from folders you list under `"uploads"` in `browser-desk.config.json` (absolute paths; links that lead outside a folder are refused; at most 5 files and about 4 MB per upload):
+
+  ```json
+  { "uploads": ["C:\\Users\\you\\Documents\\for-agent"] }
+  ```
+
+**Not built, on purpose or because Firefox does not allow it:** running arbitrary JavaScript in a page, GIF recordings, answering `alert`/`confirm` dialogs, resizing the window, and storing credentials. The console capture hooks `console` methods in the page, so it sees messages logged after capture starts but not the browser's own errors.
 
 Control indexes stay valid until the next inspect, a navigation or the control leaving the page. Events are generated by the page script, so Firefox marks them untrusted and a few sites ignore them. Sign-in, password and one-time-code fields stay off limits to typing; enter those yourself in Firefox. Browser shortcuts such as Ctrl+T are not available.
 
